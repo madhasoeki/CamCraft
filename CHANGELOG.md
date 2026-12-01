@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Isolated stale-session `IOException` cleanup in `sendStreamPacket` so old writers cannot close newer active sessions (`BUG-09`).
   - Ensured `handleClientSession` always exits `CONNECTED` on disconnect/bind failure and `startServer()` checks `activeSessionCloser != null` (`BUG-10`).
   - Clamped `zoomRatio`, `exposureEv`, and `torchOn` to target camera capabilities on `ConfigureStream` (`BUG-14`), serialized `activeState` updates and ordered `CONTROL_ACK` emissions (`BUG-15`), and guarded `WifiNetworkMonitor`/mDNS registration/unregistration during Wi-Fi drops and `onDestroy()` (`BUG-16`).
+- **Android Audio Capture & Vendor HFR FPS Parsing:**
+  - Serialized `AudioStreamEngine.start()`/`stop()` transitions via `AudioLifecycleCoordinator` without deadlocking worker exit, and terminated capture loops immediately on negative `AudioRecord.read` returns even after partial frame bytes (`BUG-08`).
+  - Disambiguated vendor `CustomHFRFpsTable` stride-3 vs stride-5 layouts on lengths divisible by 15 using valid `(width, height, fps)` entry proportion (`BUG-18`).
 
 ## [0.0.3] - 2026-11-21
 
