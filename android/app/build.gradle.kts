@@ -8,7 +8,11 @@ plugins {
 
 android {
     namespace = "org.artcraft.camcraft"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     val appVersionName = (project.findProperty("camcraftVersionName") as String?)
         ?.takeIf { it.isNotBlank() } ?: "0.0.3"
