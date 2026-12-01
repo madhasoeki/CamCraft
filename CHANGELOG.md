@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Desktop USB AOA, Session Teardown, Heartbeat & Update Restart:**
+  - Replaced synchronous `USBDEVFS_BULK` IN reads with async URB submission/reaping (`USBDEVFS_SUBMITURB`, `poll`, `USBDEVFS_REAPURBNDELAY`, `USBDEVFS_DISCARDURB`) so partial ZLP-less chunks received before timeout/cancel are forwarded intact without corrupting the CCFT v1 stream (`BUG-01`).
+  - Made USB AOA Bulk OUT `ETIMEDOUT`/`EAGAIN`/`EINTR` errors retryable while active so initial heartbeat pings do not drop the connection before the Android USB accessory prompt is accepted (`BUG-02`).
+  - Removed orphaned `net_handle` tasks, propagated shutdown into `connect_aoa_device_with_shutdown`, joined AOA RX/TX worker threads before releasing the USB interface claim, and made `ActiveConnection::stop` async (`BUG-04`).
+  - Switched `HeartbeatPing` replies in `run_client_stream_loop` to non-blocking `try_send` so stalled outbound writers cannot deadlock receiver timeouts or shutdown (`BUG-13`).
+  - Preserved updated `binary_path` in `UpdateUiState::RestartRequired` so GUI "Restart Now" launches the newly installed AppImage or portable binary (`BUG-03`).
+- **Desktop Media Pipeline (`PipeWireCameraSink` & `DecoderSender`):**
+  - Fixed `PwPropertiesNewFn` FFI signature to use C variadic ABI (`...`), guarded PipeWire stream resolution changes with a renegotiation flag cleared on `add_buffer` so downscales cannot emit mismatched frames into stale buffers (`BUG-11`).
+  - Synchronized `DecoderSender` queue mutations and smart-drop evictions behind `op_lock` so concurrent cloned senders cannot drop `EnterStandby` or `Stop` commands (`BUG-12`).
+- **Android CameraX, H.264 Encoder & Streaming Service Lifecycle:**
+  - Restarted `H264SurfaceEncoder` (`VIDEO_CONFIG` + IDR) on camera lens switches as well as geometry/FPS changes and serialized stream state updates (`BUG-05`).
+  - Made `attachPreviewView`/`detachPreviewView` idempotent and rebound only `uiPreview` without tearing down live `encoderPreview` (`BUG-06`).
+  - Moved `H264SurfaceEncoder` create/release off the Main thread, coordinated safe deferred codec/surface release when `drainThread` stalls via `DrainReleaseCoordinator`, and closed transports before stopping audio/camera on teardown (`BUG-07`).
+  - Isolated stale-session `IOException` cleanup in `sendStreamPacket` so old writers cannot close newer active sessions (`BUG-09`).
+  - Ensured `handleClientSession` always exits `CONNECTED` on disconnect/bind failure and `startServer()` checks `activeSessionCloser != null` (`BUG-10`).
+  - Clamped `zoomRatio`, `exposureEv`, and `torchOn` to target camera capabilities on `ConfigureStream` (`BUG-14`), serialized `activeState` updates and ordered `CONTROL_ACK` emissions (`BUG-15`), and guarded `WifiNetworkMonitor`/mDNS registration/unregistration during Wi-Fi drops and `onDestroy()` (`BUG-16`).
+- **Android Audio Capture & Vendor HFR FPS Parsing:**
+  - Serialized `AudioStreamEngine.start()`/`stop()` transitions via `AudioLifecycleCoordinator` without deadlocking worker exit, and terminated capture loops immediately on negative `AudioRecord.read` returns even after partial frame bytes (`BUG-08`).
+  - Disambiguated vendor `CustomHFRFpsTable` stride-3 vs stride-5 layouts on lengths divisible by 15 using valid `(width, height, fps)` entry proportion (`BUG-18`).
+- **Android Status UI & In-App Updater:**
+  - Rendered `"USB Direct"` connections alongside `"127.0.0.1"` (`"USB ADB • 127.0.0.1"`) with the USB icon in `TopStatusHeader` (`BUG-17`).
+  - Used `applicationContext` for APK installer launches, escalated manual update checks over active silent startup checks via `UpdateCheckCoordinator`, resolved relative HTTP redirect `Location` headers with `URL(URL(current), next)`, and gated `"SHA-256 verified"` UI text on `checksumsUrl != null` (`BUG-19`).
+
 ## [0.0.3] - 2026-11-21
 
 ### Fixed
