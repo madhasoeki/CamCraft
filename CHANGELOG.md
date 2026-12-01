@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Removed orphaned `net_handle` tasks, propagated shutdown into `connect_aoa_device_with_shutdown`, joined AOA RX/TX worker threads before releasing the USB interface claim, and made `ActiveConnection::stop` async (`BUG-04`).
   - Switched `HeartbeatPing` replies in `run_client_stream_loop` to non-blocking `try_send` so stalled outbound writers cannot deadlock receiver timeouts or shutdown (`BUG-13`).
   - Preserved updated `binary_path` in `UpdateUiState::RestartRequired` so GUI "Restart Now" launches the newly installed AppImage or portable binary (`BUG-03`).
+- **Desktop Media Pipeline (`PipeWireCameraSink` & `DecoderSender`):**
+  - Fixed `PwPropertiesNewFn` FFI signature to use C variadic ABI (`...`), guarded PipeWire stream resolution changes with a renegotiation flag cleared on `add_buffer` so downscales cannot emit mismatched frames into stale buffers (`BUG-11`).
+  - Synchronized `DecoderSender` queue mutations and smart-drop evictions behind `op_lock` so concurrent cloned senders cannot drop `EnterStandby` or `Stop` commands (`BUG-12`).
 
 ## [0.0.3] - 2026-11-21
 
