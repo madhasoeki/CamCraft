@@ -882,8 +882,10 @@ impl OpusAudioDecoder {
         validate_pcm_format(sample_rate, channels)?;
         ffmpeg_next::init().map_err(|e| VmicError::DecoderError(e.to_string()))?;
 
-        let codec = ffmpeg_next::codec::decoder::find(ffmpeg_next::codec::Id::OPUS)
-            .ok_or_else(|| VmicError::DecoderError("Opus decoder not found in FFmpeg".to_owned()))?;
+        let codec =
+            ffmpeg_next::codec::decoder::find(ffmpeg_next::codec::Id::OPUS).ok_or_else(|| {
+                VmicError::DecoderError("Opus decoder not found in FFmpeg".to_owned())
+            })?;
         let mut context = ffmpeg_next::codec::Context::new_with_codec(codec);
 
         let opus_head = build_opus_head_extradata(sample_rate, channels);
