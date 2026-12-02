@@ -1164,7 +1164,7 @@ fn render_connect_tab(app: &mut CamCraftApp, ui: &mut egui::Ui) {
         }
 
         ui.add_space(10.0);
-        theme::field_label(ui, "Manual Phone IP:Port (Enter to connect)");
+        theme::field_label(ui, "Manual Phone IP:Port or Pairing URI (Enter to connect)");
         let can_connect_wifi = !app.is_busy() && !app.wifi_endpoint.trim().is_empty();
         let mut submit_manual_wifi = false;
         ui.add_enabled_ui(!app.is_busy(), |ui| {
@@ -1187,7 +1187,7 @@ fn render_connect_tab(app: &mut CamCraftApp, ui: &mut egui::Ui) {
                 }
                 let edit_resp = ui.add(
                     egui::TextEdit::singleline(&mut app.wifi_endpoint)
-                        .hint_text("e.g. 192.168.1.7:9876")
+                        .hint_text("e.g. 192.168.1.7:9876 or camcraft://...")
                         .desired_width(ui.available_width()),
                 );
                 if edit_resp.lost_focus()
@@ -1754,14 +1754,15 @@ fn render_camera_tab(app: &mut CamCraftApp, ui: &mut egui::Ui) {
 
     ui.add_space(10.0);
 
-    let (max_zoom, min_ev, max_ev, has_flash) = match app.active_camera_info() {
+    let (max_zoom, min_ev, max_ev, has_flash, min_focus_distance) = match app.active_camera_info() {
         Some(cam) => (
             cam.max_zoom.max(1.0),
             cam.ev_range.0,
             cam.ev_range.1,
             cam.has_flash,
+            cam.min_focus_distance.max(0.0),
         ),
-        None => (5.0, -2.0, 2.0, true),
+        None => (5.0, -2.0, 2.0, true, 0.0),
     };
 
     theme::card_frame().show(ui, |ui| {
@@ -1880,6 +1881,58 @@ fn render_camera_tab(app: &mut CamCraftApp, ui: &mut egui::Ui) {
                     app.toggle_mirror();
                 }
             });
+
+            if min_focus_distance > 0.0 {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    theme::field_label(ui, "Manual Focus");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_enabled_ui(!app.autofocus, |ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new("∞")
+                                            .color(COLOR_TEXT_SECONDARY)
+                                            .small(),
+                                    )
+                                    .fill(COLOR_SURFACE_ELEVATED),
+                                )
+                                .clicked()
+                            {
+                                app.focus_distance = 0.0;
+                                app.mark_params_dirty();
+                            }
+                        });
+                        ui.label(
+                            egui::RichText::new(crate::format_focus_distance_label(
+                                app.focus_distance,
+                            ))
+                            .color(COLOR_TEXT_PRIMARY)
+                            .monospace()
+                            .small()
+                            .strong(),
+                        );
+                    });
+                });
+                if ui
+                    .add_enabled(
+                        !app.autofocus,
+                        egui::Slider::new(&mut app.focus_distance, 0.0..=min_focus_distance)
+                            .step_by(0.1)
+                            .show_value(false),
+                    )
+                    .changed()
+                {
+                    app.mark_params_dirty();
+                }
+                if app.autofocus {
+                    ui.label(
+                        egui::RichText::new("Turn off Autofocus to adjust manual focus distance")
+                            .color(COLOR_TEXT_MUTED)
+                            .small(),
+                    );
+                }
+            }
 
             ui.add_space(8.0);
             theme::field_label(ui, "Rotation [R]");

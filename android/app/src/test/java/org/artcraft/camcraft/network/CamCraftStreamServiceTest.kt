@@ -847,6 +847,45 @@ class CamCraftStreamServiceTest {
     }
 
     @Test
+    fun manualFocusDistanceClampsToSensorMinimumAndEnforcesFixedFocusFallback() {
+        val macroCam = CameraInfo.create(
+            id = "0",
+            facing = "back",
+            label = "Rear Main",
+            resolutions = emptyList(),
+            maxZoom = 8.0f,
+            minEv = -4.0f,
+            maxEv = 4.0f,
+            hasFlash = true,
+            minFocusDistance = 10.0f,
+        )
+        val fixedCam = CameraInfo.create(
+            id = "1",
+            facing = "front",
+            label = "Front Selfie",
+            resolutions = emptyList(),
+            maxZoom = 2.0f,
+            minEv = -2.0f,
+            maxEv = 2.0f,
+            hasFlash = false,
+            minFocusDistance = 0.0f,
+        )
+
+        val base = defaultActiveCameraState()
+        val patched = CamCraftStreamService.applyCameraParamsPatch(
+            current = base,
+            cmd = ControlCmd.SetCameraParams(autofocus = false, focusDistance = 14.5f),
+            targetCamera = macroCam,
+        )
+        assertFalse(patched.autofocus)
+        assertEquals(10.0f, patched.focusDistance, 0.001f)
+
+        val clampedForFixed = CamCraftStreamService.clampActiveStateForCamera(patched, fixedCam)
+        assertTrue(clampedForFixed.autofocus)
+        assertEquals(0.0f, clampedForFixed.focusDistance, 0.001f)
+    }
+
+    @Test
     fun perSessionAudioCallbackIsolationDropsStaleSessionPacketsAfterReconnect() {
         val session1Handle = ClientSessionHandle(
             sessionId = 1L,

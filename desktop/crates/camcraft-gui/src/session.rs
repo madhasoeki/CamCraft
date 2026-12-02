@@ -1500,9 +1500,15 @@ async fn start_connection(
 }
 
 fn normalize_endpoint(raw: &str) -> String {
-    let trimmed = raw.trim();
+    let mut trimmed = raw.trim();
+    if trimmed.len() >= 11 && trimmed[..11].eq_ignore_ascii_case("camcraft://") {
+        trimmed = &trimmed[11..];
+        trimmed = trimmed.split(['?', '/']).next().unwrap_or(trimmed).trim();
+    }
     if trimmed.is_empty() {
         format!("127.0.0.1:{DEFAULT_PORT}")
+    } else if trimmed.starts_with('[') && !trimmed.contains("]:") {
+        format!("{trimmed}:{DEFAULT_PORT}")
     } else if trimmed.contains(':') {
         trimmed.to_owned()
     } else {
@@ -1783,6 +1789,22 @@ mod tests {
             format!("192.168.1.42:{DEFAULT_PORT}")
         );
         assert_eq!(normalize_endpoint("192.168.1.42:9999"), "192.168.1.42:9999");
+        assert_eq!(
+            normalize_endpoint("camcraft://192.168.1.42:9876?name=Pixel%208"),
+            "192.168.1.42:9876"
+        );
+        assert_eq!(
+            normalize_endpoint("camcraft://192.168.1.42"),
+            format!("192.168.1.42:{DEFAULT_PORT}")
+        );
+        assert_eq!(
+            normalize_endpoint("CAMCRAFT://10.0.0.5:9999/pair?name=Phone"),
+            "10.0.0.5:9999"
+        );
+        assert_eq!(
+            normalize_endpoint("camcraft://?name=Blank"),
+            format!("127.0.0.1:{DEFAULT_PORT}")
+        );
     }
 
     #[test]

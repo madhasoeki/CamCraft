@@ -11,6 +11,7 @@
   - Di atas Wi-Fi lokal dengan socket flag `TCP_NODELAY = true`, satu koneksi TCP memudahkan sinkronisasi paket `SPS/PPS`, video H.264, audio Opus, dan pesan kontrol JSON tanpa kerumitan *NAT traversal* atau penyusunan ulang paket UDP yang terpecah (*fragmented NAL units*).
 - **Socket Options Wajib:** Baik Kotlin `Socket` maupun Rust `TcpStream` **WAJIB** mengaktifkan `setTcpNoDelay(true)` (`TCP_NODELAY`) agar algoritma Nagle tidak menahan paket kecil.
 - **Byte Order (Endianness):** Seluruh field integer multi-byte di dalam header biner menggunakan **Big-Endian (Network Byte Order)**.
+- **Skema URI Pairing Wi-Fi (QR Code):** Android mengekspos payload `camcraft://<ip>:<port>?name=<url-encoded-name>` agar dapat dipindai atau ditempel langsung ke penerima desktop.
 
 ---
 
@@ -100,7 +101,8 @@ Semua payload untuk paket `0x10` (`CONTROL_HELLO`), `0x11` (`CONTROL_CMD`), dan 
       ],
       "max_zoom": 8.0,
       "ev_range": [-4.0, 4.0],
-      "has_flash": true
+      "has_flash": true,
+      "min_focus_distance": 10.0
     },
     {
       "id": "1",
@@ -112,7 +114,8 @@ Semua payload untuk paket `0x10` (`CONTROL_HELLO`), `0x11` (`CONTROL_CMD`), dan 
       ],
       "max_zoom": 2.0,
       "ev_range": [-2.0, 2.0],
-      "has_flash": false
+      "has_flash": false,
+      "min_focus_distance": 0.0
     }
   ],
   "active_state": {
@@ -124,6 +127,7 @@ Semua payload untuk paket `0x10` (`CONTROL_HELLO`), `0x11` (`CONTROL_CMD`), dan 
     "zoom_ratio": 1.0,
     "exposure_ev": 0.0,
     "autofocus": true,
+    "focus_distance": 0.0,
     "torch_on": false,
     "mirror_horizontal": false,
     "rotation_deg": 0,
@@ -159,6 +163,7 @@ Daftar lengkap varian `"cmd"` yang wajib didukung:
      "zoom_ratio": 1.5,
      "exposure_ev": 0.5,
      "autofocus": true,
+     "focus_distance": 2.5,
      "torch_on": false,
      "mirror_horizontal": false,
      "rotation_deg": 0
@@ -198,6 +203,7 @@ Daftar lengkap varian `"cmd"` yang wajib didukung:
     "zoom_ratio": 1.5,
     "exposure_ev": 0.5,
     "autofocus": true,
+    "focus_distance": 0.0,
     "torch_on": false,
     "mirror_horizontal": false,
     "rotation_deg": 0,

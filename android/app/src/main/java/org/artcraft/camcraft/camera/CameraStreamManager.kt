@@ -14,8 +14,10 @@ import android.os.Looper
 import android.util.Log
 import android.util.Size
 import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
@@ -420,6 +422,7 @@ class CameraStreamManager(
     private var latestExposureToken: Long = 0L
     private var latestTorchToken: Long = 0L
     private var latestAutoFocusToken: Long = 0L
+    private var latestFocusDistanceToken: Long = 0L
 
     private var encoderPreview: Preview? = null
     private var uiPreview: Preview? = null
@@ -452,6 +455,8 @@ class CameraStreamManager(
     private var targetTorch: Boolean = false
     @Volatile
     private var targetAutoFocus: Boolean = true
+    @Volatile
+    private var targetFocusDistance: Float = 0.0f
 
     @Volatile
     var isStreaming: Boolean = false
@@ -2197,7 +2202,7 @@ class CameraStreamManager(
         applyZoomRatioToActiveCamera(targetZoomRatio)
         applyExposureEvToActiveCamera(targetExposureEv)
         applyTorchToActiveCamera(targetTorch)
-        applyAutoFocusToActiveCamera(targetAutoFocus)
+        applyFocusToActiveCamera(targetAutoFocus, targetFocusDistance)
     }
 
     private fun applyZoomRatioToActiveCamera(ratio: Float) {
@@ -2219,15 +2224,37 @@ class CameraStreamManager(
         activeCamera?.cameraControl?.enableTorch(torchOn)
     }
 
-    private fun applyAutoFocusToActiveCamera(autofocus: Boolean) {
+    @OptIn(ExperimentalCamera2Interop::class)
+    private fun applyFocusToActiveCamera(autofocus: Boolean, focusDistance: Float) {
         val control = activeCamera?.cameraControl ?: return
         if (autofocus) {
+            try {
+                Camera2CameraControl.from(control).clearCaptureRequestOptions()
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed clearing Camera2 manual focus override: ${e.message}")
+            }
             val factory = SurfaceOrientedMeteringPointFactory(1f, 1f)
             val point = factory.createPoint(0.5f, 0.5f)
             val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF).build()
             control.startFocusAndMetering(action)
         } else {
             control.cancelFocusAndMetering()
+            val clampedDist = if (focusDistance.isFinite()) focusDistance.coerceAtLeast(0.0f) else 0.0f
+            try {
+                val options = CaptureRequestOptions.Builder()
+                    .setCaptureRequestOption(
+                        CaptureRequest.CONTROL_AF_MODE,
+                        CaptureRequest.CONTROL_AF_MODE_OFF,
+                    )
+                    .setCaptureRequestOption(
+                        CaptureRequest.LENS_FOCUS_DISTANCE,
+                        clampedDist,
+                    )
+                    .build()
+                Camera2CameraControl.from(control).setCaptureRequestOptions(options)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed applying manual focus distance ($clampedDist): ${e.message}")
+            }
         }
     }
 
@@ -2314,7 +2341,35 @@ class CameraStreamManager(
                     )
                 }
                 if (applyOnMain) {
-                    applyAutoFocusToActiveCamera(autofocus)
+                    applyFocusToActiveCamera(autofocus, targetFocusDistance)
+                }
+            }
+        }
+    }
+
+    fun setFocusDistance(distanceDiopters: Float) {
+        if (isReleased.get()) return
+        val clamped = if (distanceDiopters.isFinite()) distanceDiopters.coerceAtLeast(0.0f) else 0.0f
+        val token = synchronized(surfaceLock) {
+            if (isReleased.get()) return
+            val next = ++nextControlToken
+            latestFocusDistanceToken = next
+            next
+        }
+        executeOnEncoderExecutor {
+            val apply = synchronized(surfaceLock) {
+                !isReleased.get() && shouldApplyControlToken(token, latestFocusDistanceToken)
+            }
+            if (!apply) return@executeOnEncoderExecutor
+            targetFocusDistance = clamped
+            if (!targetAutoFocus) {
+                runOnMain {
+                    val applyOnMain = synchronized(surfaceLock) {
+                        !isReleased.get() && shouldApplyControlToken(token, latestFocusDistanceToken)
+                    }
+                    if (applyOnMain) {
+                        applyFocusToActiveCamera(autofocus = false, focusDistance = targetFocusDistance)
+                    }
                 }
             }
         }
@@ -2891,6 +2946,13 @@ class CameraStreamManager(
             token: Long,
             latestAutoFocusToken: Long,
         ): Boolean = !isReleased && shouldApplyControlToken(token, latestAutoFocusToken)
+
+        internal fun clampFocusDistance(requested: Float, minFocusDistance: Float): Float =
+            if (!minFocusDistance.isFinite() || minFocusDistance <= 0.0f || !requested.isFinite()) {
+                0.0f
+            } else {
+                requested.coerceIn(0.0f, minFocusDistance)
+            }
 
         internal fun isVideoPacketEligibleForWrite(
             isReleased: Boolean,

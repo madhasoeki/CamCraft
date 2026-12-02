@@ -44,6 +44,8 @@ data class CameraInfo(
     val evRange: List<Float>,
     @SerialName("has_flash")
     val hasFlash: Boolean,
+    @SerialName("min_focus_distance")
+    val minFocusDistance: Float = 0.0f,
 ) {
     val minEv: Float
         get() = evRange.getOrElse(0) { 0f }
@@ -61,6 +63,7 @@ data class CameraInfo(
             minEv: Float,
             maxEv: Float,
             hasFlash: Boolean,
+            minFocusDistance: Float = 0.0f,
         ): CameraInfo = CameraInfo(
             id = id,
             facing = facing,
@@ -69,6 +72,7 @@ data class CameraInfo(
             maxZoom = maxZoom,
             evRange = listOf(minEv, maxEv),
             hasFlash = hasFlash,
+            minFocusDistance = minFocusDistance,
         )
     }
 }
@@ -90,6 +94,8 @@ data class ActiveCameraState(
     @SerialName("exposure_ev")
     val exposureEv: Float,
     val autofocus: Boolean,
+    @SerialName("focus_distance")
+    val focusDistance: Float = 0.0f,
     @SerialName("torch_on")
     val torchOn: Boolean,
     @SerialName("mirror_horizontal")
@@ -157,6 +163,8 @@ sealed interface ControlCmd {
         @SerialName("exposure_ev")
         val exposureEv: Float? = null,
         val autofocus: Boolean? = null,
+        @SerialName("focus_distance")
+        val focusDistance: Float? = null,
         @SerialName("torch_on")
         val torchOn: Boolean? = null,
         @SerialName("mirror_horizontal")

@@ -83,13 +83,14 @@ Menutup GitHub Issue **`#28` (`[Feature]: Stereo audio`)** dan melengkapi **PLAN
 
 ## Tahap 3 — P1: Kelengkapan Fitur MVP PRD (`FR-03` & `FR-05`)
 
-1. **Wi-Fi QR Code Pairing (`PRD.md` FR-03):**
-   - Saat mDNS terblokir oleh router/AP isolation (kampus/kantor/hotspot), pengguna saat ini hanya bisa mengetik `IP:Port` secara manual.
-   - Tambahkan generator **QR Code** di layar Android (mengenkode payload `camcraft://<ip>:<port>?name=...`) dan opsi scan/paste atau tampilkan pairing code ringkas di `camcraft-gui` tab `Connect`.
-2. **True Manual Focus & Kontrol Pro Camera2 (`PRD.md` FR-05):**
-   - Saat ini kontrol fokus baru berupa toggle **Autofocus** (`FLAG_AF`) dan **Tap-to-Focus**.
-   - Implementasikan slider **Manual Focus Distance** (`CONTROL_AF_MODE_OFF` + `LENS_FOCUS_DISTANCE` via `Camera2CameraControl` & rentang `LENS_INFO_MINIMUM_FOCUS_DISTANCE`), termasuk penambahan field opsional di `ControlCmd::SetCameraParams` dan slider di tab `Camera` pada `camcraft-gui`.
-   - *(Opsional P1/P2)*: Tambah kontrol manual ISO (`SENSOR_SENSITIVITY`), shutter speed, dan white balance lock untuk kebutuhan studio/streaming.
+- [x] 1. **Wi-Fi QR Code Pairing (`PRD.md` FR-03):**
+   - Menambahkan `QrCodeEncoder.kt` (ISO/IEC 18004 Byte-mode murni Kotlin, Level L Versi 1–5) beserta unit test di `QrCodeEncoderTest.kt` dan dialog `WifiPairingQrDialog` di `CamCraftScreen.kt` (ikon `QR` di status bar dan tombol `Show Pairing QR Code` di idle stage) yang mengenkode URI `camcraft://<ip>:<port>?name=<device>`.
+   - Memperbarui `normalize_endpoint()` di `camcraft-gui/src/session.rs` (beserta unit test) dan tab `Connect` di `panels.rs` agar menerima URI `camcraft://...` secara langsung maupun menempelkannya manual.
+- [x] 2. **True Manual Focus (`PRD.md` FR-05):**
+   - Menambahkan `min_focus_distance` di `CameraInfo` (`CameraEnumerator.kt` dari `LENS_INFO_MINIMUM_FOCUS_DISTANCE` & `CONTROL_AF_MODE_OFF`) dan `focus_distance` di `ActiveCameraState` / `SetCameraParams` (`docs/PROTOCOL.md`, `camcraft-protocol`, `ControlModels.kt`).
+   - Mengimplementasikan `setFocusDistance` & `applyFocusToActiveCamera` di `CameraStreamManager.kt` (`CONTROL_AF_MODE_OFF` + `LENS_FOCUS_DISTANCE` saat autofocus dimatikan, kembali ke continuous AF saat dinyalakan) dengan clamping aman di `CamCraftStreamService.kt`.
+   - Menambahkan slider **Manual Focus** (diopter / meter + tombol reset `∞`) di tab `Camera` pada `camcraft-gui/src/panels.rs`.
+   - *(Opsional P2)*: Kontrol manual ISO (`SENSOR_SENSITIVITY`), shutter speed, dan white balance lock dapat ditambahkan sebagai penyempurnaan pasca-MVP bila dibutuhkan.
 
 ---
 
@@ -102,9 +103,10 @@ Menutup GitHub Issue **`#28` (`[Feature]: Stereo audio`)** dan melengkapi **PLAN
   - Benchmark pemakaian CPU & RAM di Fedora agar memenuhi target `PRD.md` §5 (`CPU < 8%`, `RSS < 80 MB`, latensi USB `<= 35 ms`, Wi-Fi `<= 60 ms`).
 
 ### 4.2 Migrasi Deprecation CameraX 1.7.0
-- Build pasca-upgrade `camerax 1.7.0` menghasilkan 2 warning deprecation baru di `CameraStreamManager.kt`:
-  - Line ~1670: `Camera2Interop.Extender` → migrasi ke `builder.camera2Interop { ... }` / `SessionConfig.Builder`.
-  - Line ~2186: `Camera2CameraInfo` → migrasi ke extension properties `cameraInfo.cameraId` / `cameraInfo.cameraCharacteristics`.
+- Build pasca-upgrade `camerax 1.7.0` menghasilkan warning deprecation Camera2 interop di `CameraStreamManager.kt`:
+  - `Camera2Interop.Extender` → migrasi ke `builder.camera2Interop { ... }` / `SessionConfig.Builder`.
+  - `Camera2CameraInfo` → migrasi ke extension properties `cameraInfo.cameraId` / `cameraInfo.cameraCharacteristics`.
+  - `Camera2CameraControl` & `CaptureRequestOptions` → migrasi ke `cameraControl.applyCamera2Interop { ... }` / `applyCamera2InteropAsync`.
 - Serta warning deprecated `Thread.id` di `CamCraftStreamServiceTest.kt` (ganti ke `threadId()` atau helper kompatibel minSdk 29).
 
 ### 4.3 Pemecahan File Monolit (Ukuran Pasca-Merge Aktual)

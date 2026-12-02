@@ -134,6 +134,7 @@ fun defaultActiveCameraState(): ActiveCameraState = ActiveCameraState(
     zoomRatio = 1.0f,
     exposureEv = 0.0f,
     autofocus = true,
+    focusDistance = 0.0f,
     torchOn = false,
     mirrorHorizontal = false,
     rotationDeg = 0,
@@ -1447,10 +1448,14 @@ class CamCraftStreamService : Service() {
                             cmd.zoomRatio?.let { cameraStreamManager?.setZoomRatio(next.zoomRatio) }
                             cmd.exposureEv?.let { cameraStreamManager?.setExposureEv(next.exposureEv) }
                             cmd.torchOn?.let { cameraStreamManager?.setTorch(next.torchOn) }
+                            cmd.focusDistance?.let {
+                                cameraStreamManager?.setFocusDistance(next.focusDistance)
+                            }
                             cmd.autofocus?.let { cameraStreamManager?.setAutoFocus(next.autofocus) }
                         },
                     ) { cur ->
-                        applyCameraParamsPatch(cur, cmd)
+                        val activeCam = _serviceState.value.cameras.find { it.id == cur.cameraId }
+                        applyCameraParamsPatch(cur, cmd, activeCam)
                     } ?: return true
                 }
                 is ControlCmd.SetAudioState -> {
@@ -2647,9 +2652,16 @@ class CamCraftStreamService : Service() {
                 state.exposureEv
             }
             val torchAllowed = if (targetCamera.hasFlash) state.torchOn else false
+            val supportsManualFocus = targetCamera.minFocusDistance > 0.0f
+            val clampedFocusDistance = CameraStreamManager.clampFocusDistance(
+                state.focusDistance,
+                targetCamera.minFocusDistance,
+            )
             return state.copy(
                 zoomRatio = clampedZoom,
                 exposureEv = clampedEv,
+                autofocus = if (supportsManualFocus) state.autofocus else true,
+                focusDistance = clampedFocusDistance,
                 torchOn = torchAllowed,
             )
         }
@@ -2672,14 +2684,31 @@ class CamCraftStreamService : Service() {
         internal fun applyCameraParamsPatch(
             current: ActiveCameraState,
             cmd: ControlCmd.SetCameraParams,
-        ): ActiveCameraState = current.copy(
-            zoomRatio = cmd.zoomRatio ?: current.zoomRatio,
-            exposureEv = cmd.exposureEv ?: current.exposureEv,
-            autofocus = cmd.autofocus ?: current.autofocus,
-            torchOn = cmd.torchOn ?: current.torchOn,
-            mirrorHorizontal = cmd.mirrorHorizontal ?: current.mirrorHorizontal,
-            rotationDeg = cmd.rotationDeg ?: current.rotationDeg,
-        )
+            targetCamera: CameraInfo? = null,
+        ): ActiveCameraState {
+            val rawFocus = cmd.focusDistance ?: current.focusDistance
+            val focusDistance = if (targetCamera != null) {
+                CameraStreamManager.clampFocusDistance(rawFocus, targetCamera.minFocusDistance)
+            } else if (rawFocus.isFinite()) {
+                rawFocus.coerceAtLeast(0.0f)
+            } else {
+                0.0f
+            }
+            val nextAutofocus = if (targetCamera != null && targetCamera.minFocusDistance <= 0.0f) {
+                true
+            } else {
+                cmd.autofocus ?: current.autofocus
+            }
+            return current.copy(
+                zoomRatio = cmd.zoomRatio ?: current.zoomRatio,
+                exposureEv = cmd.exposureEv ?: current.exposureEv,
+                autofocus = nextAutofocus,
+                focusDistance = focusDistance,
+                torchOn = cmd.torchOn ?: current.torchOn,
+                mirrorHorizontal = cmd.mirrorHorizontal ?: current.mirrorHorizontal,
+                rotationDeg = cmd.rotationDeg ?: current.rotationDeg,
+            )
+        }
 
         internal fun applyAudioStatePatch(
             current: ActiveCameraState,

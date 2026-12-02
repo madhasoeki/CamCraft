@@ -1060,6 +1060,7 @@ mod tests {
                     max_zoom: 4.0,
                     ev_range: (-2.0, 2.0),
                     has_flash: true,
+                    min_focus_distance: 10.0,
                 }],
                 active_state: ActiveCameraState {
                     camera_id: "0".to_owned(),
@@ -1070,6 +1071,7 @@ mod tests {
                     zoom_ratio: 1.0,
                     exposure_ev: 0.0,
                     autofocus: true,
+                    focus_distance: 0.0,
                     torch_on: false,
                     mirror_horizontal: false,
                     rotation_deg: 0,

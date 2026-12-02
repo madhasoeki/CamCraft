@@ -313,6 +313,8 @@ class CcftProtocolTest {
         assertEquals(60, active.fps)
         assertEquals(12000, active.bitrateKbps)
         assertTrue(active.autofocus)
+        assertEquals(0.0f, active.focusDistance, 0.001f)
+        assertEquals(0.0f, hello.cameras[0].minFocusDistance, 0.001f)
         assertFalse(active.torchOn)
         assertTrue(active.audioEnabled)
         assertEquals(1, active.audioChannels)
@@ -359,9 +361,18 @@ class CcftProtocolTest {
         assertEquals(1.5f, p.zoomRatio ?: 0f, 0.001f)
         assertEquals(0.5f, p.exposureEv ?: 0f, 0.001f)
         assertEquals(true, p.autofocus)
+        assertNull(p.focusDistance)
         assertEquals(false, p.torchOn)
         assertEquals(false, p.mirrorHorizontal)
         assertEquals(0, p.rotationDeg)
+
+        val manualFocusCmd = ControlCmd.SetCameraParams(
+            autofocus = false,
+            focusDistance = 3.5f,
+        )
+        val mfJson = CcftJson.encodeToString(ControlCmd.serializer(), manualFocusCmd)
+        assertTrue(mfJson.contains(""""focus_distance":3.5"""))
+        assertEquals(manualFocusCmd, CcftJson.decodeFromString(ControlCmd.serializer(), mfJson))
 
         // SetAudioState
         val audioCmd = ControlCmd.SetAudioState(enabled = true, muted = false)

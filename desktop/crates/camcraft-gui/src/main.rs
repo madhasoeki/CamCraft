@@ -132,6 +132,7 @@ pub(crate) struct CamCraftApp {
     pub(crate) zoom_ratio: f32,
     pub(crate) exposure_ev: f32,
     pub(crate) autofocus: bool,
+    pub(crate) focus_distance: f32,
     pub(crate) torch_on: bool,
     pub(crate) mirror_horizontal: bool,
     pub(crate) rotation_deg: i32,
@@ -207,6 +208,7 @@ impl CamCraftApp {
             zoom_ratio: 1.0,
             exposure_ev: 0.0,
             autofocus: true,
+            focus_distance: 0.0,
             torch_on: false,
             mirror_horizontal: false,
             rotation_deg: 0,
@@ -499,6 +501,7 @@ impl CamCraftApp {
         self.zoom_ratio = state.zoom_ratio;
         self.exposure_ev = state.exposure_ev;
         self.autofocus = state.autofocus;
+        self.focus_distance = state.focus_distance;
         self.torch_on = state.torch_on;
         self.mirror_horizontal = state.mirror_horizontal;
         self.rotation_deg = state.rotation_deg;
@@ -552,6 +555,7 @@ impl CamCraftApp {
                         zoom_ratio: Some(self.zoom_ratio),
                         exposure_ev: Some(self.exposure_ev),
                         autofocus: Some(self.autofocus),
+                        focus_distance: Some(self.focus_distance),
                         torch_on: Some(self.torch_on),
                         mirror_horizontal: Some(self.mirror_horizontal),
                         rotation_deg: Some(self.rotation_deg),
@@ -737,6 +741,14 @@ fn restart_target_for_state(state: &UpdateUiState) -> Option<&std::path::Path> {
     match state {
         UpdateUiState::RestartRequired { binary_path, .. } => Some(binary_path.as_path()),
         _ => None,
+    }
+}
+
+pub(crate) fn format_focus_distance_label(diopters: f32) -> String {
+    if !diopters.is_finite() || diopters < 0.05 {
+        "∞ (Infinity)".to_owned()
+    } else {
+        format!("{:.2} m ({:.1} D)", 1.0 / diopters, diopters)
     }
 }
 
@@ -989,6 +1001,7 @@ mod tests {
             max_zoom: 2.0,
             ev_range: (-2.0, 2.0),
             has_flash: false,
+            min_focus_distance: 0.0,
         };
         let options = panels::resolution_options_for_camera(Some(&cam));
         assert_eq!(options.len(), 2);
@@ -1136,5 +1149,13 @@ mod tests {
         );
 
         assert_eq!(restart_target_for_state(&UpdateUiState::Idle), None);
+    }
+
+    #[test]
+    fn format_focus_distance_label_renders_infinity_and_meters() {
+        assert_eq!(format_focus_distance_label(0.0), "∞ (Infinity)");
+        assert_eq!(format_focus_distance_label(0.02), "∞ (Infinity)");
+        assert_eq!(format_focus_distance_label(2.0), "0.50 m (2.0 D)");
+        assert_eq!(format_focus_distance_label(10.0), "0.10 m (10.0 D)");
     }
 }

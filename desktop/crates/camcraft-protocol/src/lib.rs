@@ -614,6 +614,8 @@ pub struct CameraInfo {
     pub max_zoom: f32,
     pub ev_range: (f32, f32),
     pub has_flash: bool,
+    #[serde(default)]
+    pub min_focus_distance: f32,
 }
 
 const fn default_audio_channels() -> u16 {
@@ -639,6 +641,8 @@ pub struct ActiveCameraState {
     pub zoom_ratio: f32,
     pub exposure_ev: f32,
     pub autofocus: bool,
+    #[serde(default)]
+    pub focus_distance: f32,
     pub torch_on: bool,
     pub mirror_horizontal: bool,
     pub rotation_deg: i32,
@@ -681,6 +685,8 @@ pub enum ControlCmd {
         exposure_ev: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         autofocus: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        focus_distance: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         torch_on: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1090,6 +1096,7 @@ mod tests {
         assert!((hello.cameras[0].max_zoom - 8.0).abs() < f32::EPSILON);
         assert_eq!(hello.cameras[0].ev_range, (-4.0, 4.0));
         assert!(hello.cameras[0].has_flash);
+        assert!((hello.cameras[0].min_focus_distance - 0.0).abs() < f32::EPSILON);
 
         assert_eq!(hello.active_state.camera_id, "0");
         assert_eq!(hello.active_state.width, 1920);
@@ -1097,6 +1104,7 @@ mod tests {
         assert_eq!(hello.active_state.fps, 60);
         assert_eq!(hello.active_state.bitrate_kbps, 12000);
         assert!(hello.active_state.autofocus);
+        assert!((hello.active_state.focus_distance - 0.0).abs() < f32::EPSILON);
         assert!(!hello.active_state.torch_on);
         assert!(hello.active_state.audio_enabled);
         assert_eq!(hello.active_state.audio_channels, 1);
@@ -1134,6 +1142,7 @@ mod tests {
                 zoom_ratio,
                 exposure_ev,
                 autofocus,
+                focus_distance,
                 torch_on,
                 mirror_horizontal,
                 rotation_deg,
@@ -1141,12 +1150,27 @@ mod tests {
                 assert_eq!(zoom_ratio, Some(1.5));
                 assert_eq!(exposure_ev, Some(0.5));
                 assert_eq!(autofocus, Some(true));
+                assert_eq!(focus_distance, None);
                 assert_eq!(torch_on, Some(false));
                 assert_eq!(mirror_horizontal, Some(false));
                 assert_eq!(rotation_deg, Some(0));
             }
             other => panic!("unexpected variant: {other:?}"),
         }
+
+        let manual_focus = ControlCmd::SetCameraParams {
+            zoom_ratio: None,
+            exposure_ev: None,
+            autofocus: Some(false),
+            focus_distance: Some(3.5),
+            torch_on: None,
+            mirror_horizontal: None,
+            rotation_deg: None,
+        };
+        let manual_json = serde_json::to_string(&manual_focus).unwrap();
+        assert!(manual_json.contains(r#""focus_distance":3.5"#));
+        let manual_rt: ControlCmd = serde_json::from_str(&manual_json).unwrap();
+        assert_eq!(manual_focus, manual_rt);
 
         let audio_cmd = ControlCmd::set_audio_state(true, false);
         let audio_json = serde_json::to_string(&audio_cmd).unwrap();

@@ -140,6 +140,16 @@ object CameraEnumerator {
                     // Flash availability
                     val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
 
+                    // Manual focus range (0.0 diopters = fixed focus)
+                    val afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES) ?: intArrayOf()
+                    val supportsAfOff = afModes.contains(CameraCharacteristics.CONTROL_AF_MODE_OFF)
+                    val rawMinFocus = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0.0f
+                    val minFocusDistance = if (supportsAfOff && rawMinFocus.isFinite() && rawMinFocus > 0.0f) {
+                        rawMinFocus
+                    } else {
+                        0.0f
+                    }
+
                     result.add(
                         CameraInfo.create(
                             id = id,
@@ -150,6 +160,7 @@ object CameraEnumerator {
                             minEv = minEv,
                             maxEv = maxEv,
                             hasFlash = hasFlash,
+                            minFocusDistance = minFocusDistance,
                         ),
                     )
                 } catch (e: Exception) {
@@ -180,6 +191,7 @@ object CameraEnumerator {
             maxZoom = 8.0f,
             evRange = listOf(-4.0f, 4.0f),
             hasFlash = true,
+            minFocusDistance = 10.0f,
         ),
         CameraInfo(
             id = "1",
@@ -192,6 +204,7 @@ object CameraEnumerator {
             maxZoom = 2.0f,
             evRange = listOf(-2.0f, 2.0f),
             hasFlash = false,
+            minFocusDistance = 0.0f,
         ),
     )
 }

@@ -31,8 +31,10 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -114,6 +116,16 @@ fun CamCraftScreen(
     val activeCameraLabel = activeCamera?.label ?: "Camera ${state.activeState.cameraId}"
     val hasFlash = activeCamera?.hasFlash ?: true
     val hasMultiCamera = state.cameras.size > 1
+    var showPairingQr by rememberSaveable { mutableStateOf(false) }
+
+    val activeEndpoint = state.wifiEndpoint
+    if (showPairingQr && activeEndpoint != null) {
+        WifiPairingQrDialog(
+            wifiEndpoint = activeEndpoint,
+            deviceName = android.os.Build.MODEL,
+            onDismiss = { showPairingQr = false },
+        )
+    }
 
     Column(
         modifier = modifier
@@ -136,6 +148,7 @@ fun CamCraftScreen(
             updateState = updateState,
             appVersionName = appVersionName,
             onCheckUpdates = onCheckUpdates,
+            onShowPairingQr = { if (state.wifiEndpoint != null) showPairingQr = true },
         )
 
         UpdateBanner(
@@ -165,6 +178,7 @@ fun CamCraftScreen(
             onAttachPreview = onAttachPreview,
             onDetachPreview = onDetachPreview,
             onTapToFocus = onTapToFocus,
+            onShowPairingQr = { if (state.wifiEndpoint != null) showPairingQr = true },
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
@@ -206,6 +220,7 @@ private fun TopStatusHeader(
     updateState: UpdateUiState,
     appVersionName: String,
     onCheckUpdates: () -> Unit,
+    onShowPairingQr: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -482,6 +497,27 @@ private fun TopStatusHeader(
                                 )
                             }
                         }
+
+                        Surface(
+                            color = ArtCraftColors.AccentBlue.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, ArtCraftColors.AccentBlue.copy(alpha = 0.4f)),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "Show Wi-Fi pairing QR code",
+                                    onClick = onShowPairingQr,
+                                ),
+                        ) {
+                            Text(
+                                text = "QR",
+                                color = ArtCraftColors.AccentBlue,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
                     }
 
                     Surface(
@@ -683,6 +719,7 @@ private fun ViewfinderStage(
     onAttachPreview: (PreviewView) -> Unit,
     onDetachPreview: () -> Unit,
     onTapToFocus: (MeteringPoint) -> Unit,
+    onShowPairingQr: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showGrid by rememberSaveable { mutableStateOf(false) }
@@ -739,6 +776,7 @@ private fun ViewfinderStage(
                 mdnsRegistered = mdnsRegistered,
                 mdnsServiceName = mdnsServiceName,
                 errorMessage = errorMessage,
+                onShowPairingQr = onShowPairingQr,
             )
         }
     }
@@ -1042,6 +1080,7 @@ private fun IdleStageContent(
     mdnsRegistered: Boolean,
     mdnsServiceName: String?,
     errorMessage: String?,
+    onShowPairingQr: () -> Unit = {},
 ) {
     Column(
         modifier = Modifier.padding(24.dp),
@@ -1101,6 +1140,21 @@ private fun IdleStageContent(
                             color = ArtCraftColors.TextPrimary,
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                if (wifiEndpoint != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onShowPairingQr,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, ArtCraftColors.AccentBlue.copy(alpha = 0.5f)),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = "Show Pairing QR Code",
+                            color = ArtCraftColors.AccentBlue,
+                            style = MaterialTheme.typography.labelLarge,
                         )
                     }
                 }
@@ -1352,6 +1406,98 @@ private fun PrimaryServerButton(
             fontSize = 15.sp,
             fontWeight = FontWeight.SemiBold,
         )
+    }
+}
+
+@Composable
+private fun WifiPairingQrDialog(
+    wifiEndpoint: String,
+    deviceName: String?,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val pairingUri = remember(wifiEndpoint, deviceName) {
+        QrCodeEncoder.buildPairingUri(wifiEndpoint, deviceName)
+    }
+    val qrMatrix = remember(pairingUri) { QrCodeEncoder.encode(pairingUri) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = ArtCraftColors.SurfaceCard,
+            shape = RoundedCornerShape(16.dp),
+            border = BorderStroke(1.dp, ArtCraftColors.BorderSubtle),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Wi-Fi Pairing QR Code",
+                    color = ArtCraftColors.TextPrimary,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Surface(
+                    color = Color.White,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.size(220.dp),
+                ) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(14.dp),
+                    ) {
+                        val moduleSize = size.minDimension / qrMatrix.size.toFloat()
+                        for (y in 0 until qrMatrix.size) {
+                            for (x in 0 until qrMatrix.size) {
+                                if (qrMatrix.get(x, y)) {
+                                    drawRect(
+                                        color = Color.Black,
+                                        topLeft = Offset(x * moduleSize, y * moduleSize),
+                                        size = Size(moduleSize + 0.5f, moduleSize + 0.5f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = pairingUri,
+                    color = ArtCraftColors.TextSecondary,
+                    style = TabularMonoStyle,
+                    fontSize = 11.sp,
+                    textAlign = TextAlign.Center,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(ClipboardManager::class.java)
+                            clipboard?.setPrimaryClip(
+                                ClipData.newPlainText("CamCraft Pairing URI", pairingUri),
+                            )
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(text = "Copy URI", color = ArtCraftColors.TextPrimary)
+                    }
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = ArtCraftColors.AccentBlue,
+                            contentColor = ArtCraftColors.TextPrimary,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(text = "Close")
+                    }
+                }
+            }
+        }
     }
 }
 
