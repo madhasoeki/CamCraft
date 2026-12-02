@@ -148,7 +148,9 @@ camcraft-cli update
 
 ### AI PR Review Agent Setup (3 Secrets Only)
 
-Every Pull Request (`opened`, `reopened`, `ready_for_review`, `synchronize`) — or maintainer comment `/review` — triggers `.github/workflows/pr-agent.yml`, which runs `.github/scripts/pr_review_agent.py` against any OpenAI-compatible Chat Completions endpoint configured via **Settings → Secrets and variables → Actions → Repository secrets**:
+> **Status:** Disabled by default (`.github/workflows/pr-agent.yml` is disabled in GitHub Actions and automatic Pull Request / `/review` comment triggers have been removed). To run it on demand, re-enable the workflow in **Actions → AI PR Review Agent** and trigger it manually via `workflow_dispatch` (`pr_number`).
+
+When enabled, `.github/workflows/pr-agent.yml` runs `.github/scripts/pr_review_agent.py` against any OpenAI-compatible Chat Completions endpoint configured via **Settings → Secrets and variables → Actions → Repository secrets**:
 
 | Secret Name | Required | Description & Examples |
 | :--- | :--- | :--- |

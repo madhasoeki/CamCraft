@@ -147,7 +147,7 @@ Menutup GitHub Issue **`#28` (`[Feature]: Stereo audio`)** dan melengkapi **PLAN
   - [README.md](README.md): memperbarui contoh versi ke `v0.1.0` serta mendokumentasikan audio Stereo/Opus, pairing QR Code `camcraft://`, True Manual Focus, VA-API probe, dan daftar model fallback `AI_MODEL`.
 - [x] **2. Fallback Multi-Model AI PR Review Agent:**
   - Memperbarui `.github/scripts/pr_review_agent.py` dan unit test di `test_pr_review_agent.py` untuk mendukung daftar model dipisah koma (`parse_model_candidates`, `call_ai_chat_completion_with_fallback`) dengan fail-fast pada `HTTP 401/403` dan failover otomatis pada `HTTP 404/503`.
-- [ ] *(Tindakan Maintainer — GitHub Settings)*: Pastikan Repository Secrets `AI_MODEL` / `AI_API_ENDPOINT` berisi model aktif (atau daftar cadangan dipisah koma).
+- [x] **PR Agent Dimatikan Secara Default:** Workflow `.github/workflows/pr-agent.yml` dinonaktifkan di GitHub Actions dan trigger otomatis PR/komentar diubah menjadi manual `workflow_dispatch` saja.
 - [x] **3. Graphify Baseline & Pembersihan Worktree:**
   - Menjalankan `graphify update . --no-cluster` + `graphify cluster-only . --no-label --no-viz` untuk menghasilkan `graphify-out/graph.json` & `graphify-out/GRAPH_REPORT.md`.
   - Membersihkan worktree git lama yang sudah ter-merge (`fix_pr_19_camera_stream`, `tcp_usb_retirement_logic` sudah tidak terdaftar).
