@@ -7,7 +7,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 RAW_TAG="${1:-${TAG:-}}"
 if [[ -z "${RAW_TAG}" ]]; then
     PKG_VER="$(awk -F'"' '/^version = / {print $2; exit}' "${REPO_ROOT}/desktop/Cargo.toml")"
-    RAW_TAG="v${PKG_VER:-0.0.1}"
+    RAW_TAG="v${PKG_VER:-0.1.0}"
 fi
 
 BIN_DIR="${2:-${BIN_DIR:-${REPO_ROOT}/desktop/target/release}}"

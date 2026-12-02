@@ -15,9 +15,9 @@ android {
     }
 
     val appVersionName = (project.findProperty("camcraftVersionName") as String?)
-        ?.takeIf { it.isNotBlank() } ?: "0.0.3"
+        ?.takeIf { it.isNotBlank() } ?: "0.1.0"
     val appVersionCode = (project.findProperty("camcraftVersionCode") as String?)
-        ?.toIntOrNull() ?: 3
+        ?.toIntOrNull() ?: 100
     val githubRepo = (project.findProperty("camcraftGithubRepo") as String?)
         ?.takeIf { it.isNotBlank() } ?: "madhasoeki/CamCraft"
 

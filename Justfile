@@ -26,11 +26,19 @@ setup-vcam:
     sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="CamCraft Virtual Camera" exclusive_caps=1
     v4l2-ctl --list-devices || true
 
-# Buat PipeWire Virtual Microphone ("CamCraft Virtual Mic")
-setup-vmic:
-    @echo "Membuat PipeWire Virtual Microphone (CamCraft Virtual Mic)..."
-    pactl load-module module-null-sink sink_name=camcraft_sink rate=48000 channels=1 channel_map=mono sink_properties='device.description="CamCraft Audio Sink"' || true
-    pactl load-module module-remap-source master=camcraft_sink.monitor source_name=camcraft_virtual_mic rate=48000 channels=1 channel_map=mono source_properties='device.description="CamCraft Virtual Mic"' || true
+# Buat PipeWire Virtual Microphone ("CamCraft Virtual Mic"), default 1 channel (mono);
+# isi channels="2" untuk stereo (front-left,front-right).
+setup-vmic channels="1":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "Membuat PipeWire Virtual Microphone (CamCraft Virtual Mic, channels={{channels}})..."
+    if [[ "{{channels}}" == "2" ]]; then
+        CHANNEL_MAP="front-left,front-right"
+    else
+        CHANNEL_MAP="mono"
+    fi
+    pactl load-module module-null-sink sink_name=camcraft_sink rate=48000 channels={{channels}} channel_map="${CHANNEL_MAP}" sink_properties='device.description="CamCraft Audio Sink"' || true
+    pactl load-module module-remap-source master=camcraft_sink.monitor source_name=camcraft_virtual_mic rate=48000 channels={{channels}} channel_map="${CHANNEL_MAP}" source_properties='device.description="CamCraft Virtual Mic"' || true
 
 # Buat tunnel USB ADB pada port 9876 (Android <-> Fedora PC)
 usb-tunnel:
@@ -67,23 +75,37 @@ run-gui:
 cli-usb:
     cd desktop && cargo run -p camcraft-cli -- connect --usb
 
-# Jalankan CLI Daemon CamCraft via USB menuju /dev/video10 (Stage 4+)
-run-cli-usb: usb-tunnel
-    cd desktop && cargo run --release -p camcraft-cli -- connect --usb --vcam /dev/video10
+# Jalankan CLI Daemon CamCraft via Plug & Play USB AOA
+run-cli-usb:
+    cd desktop && cargo run --release -p camcraft-cli -- connect --usb
 
-# Bangun paket RPM lokal di direktori dist/ menggunakan rpmbuild
+# Jalankan CLI Daemon CamCraft via legacy ADB tunnel menuju /dev/video10
+run-cli-adb: usb-tunnel
+    cd desktop && cargo run --release -p camcraft-cli -- connect --usb --adb --vcam-backend v4l2 --vcam /dev/video10
+
+# Bangun paket RPM lokal di direktori dist/ menggunakan minimal private FFmpeg + rpmbuild
 build-rpm:
     #!/usr/bin/env bash
     set -euo pipefail
     VERSION="$(awk -F'"' '/^version = / {print $2; exit}' desktop/Cargo.toml)"
     RPM_TOPDIR="${PWD}/dist/rpmbuild"
+    FFMPEG_PREFIX="${PWD}/dist/ffmpeg-prefix"
+    PRIVLIB_DIR="${PWD}/dist/privlib"
     mkdir -p "${RPM_TOPDIR}"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
-    (cd desktop && cargo build --release --locked -p camcraft-gui -p camcraft-cli)
+    chmod +x packaging/linux/build-minimal-ffmpeg.sh
+    ./packaging/linux/build-minimal-ffmpeg.sh "${FFMPEG_PREFIX}" "${PRIVLIB_DIR}"
+    (
+        cd desktop
+        PKG_CONFIG_PATH="${FFMPEG_PREFIX}/lib/pkgconfig" \
+        RUSTFLAGS='-C link-arg=-Wl,-rpath,$ORIGIN/../lib/camcraft:$ORIGIN/lib/camcraft' \
+        cargo build --release --locked -p camcraft-gui -p camcraft-cli
+    )
     rpmbuild -bb packaging/linux/camcraft.spec \
         --define "_topdir ${RPM_TOPDIR}" \
         --define "_sourcedir ${PWD}" \
         --define "_version ${VERSION}" \
-        --define "_bindir ${PWD}/desktop/target/release"
+        --define "_bindir ${PWD}/desktop/target/release" \
+        --define "_privlibdir ${PRIVLIB_DIR}"
     find "${RPM_TOPDIR}/RPMS" -name "*.rpm" -exec cp -v {} dist/ \;
 
 # -----------------------------------------------------------------------------

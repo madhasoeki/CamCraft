@@ -7,29 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-02
+
+### Added
+- **Stereo & Opus Audio Streaming (`#28` / `FR-06`):**
+  - Extended `CCFT v1` control payloads (`AudioConfigPayload`, `ControlCmd::SetAudioState`, `ActiveCameraState`) with `channels`, `codec`, and `bitrate_kbps` while preserving backward compatibility via defaults.
+  - Added Android `AudioRecord` Stereo (`CHANNEL_IN_STEREO`, 3,840 B/20 ms) with automatic Mono fallback and `MediaCodec` Opus encoding (32–256 kbps) with automatic `pcm_s16le` fallback.
+  - Added `ensure_virtual_mic_with_channels` (PipeWire `front-left,front-right` remap) and FFmpeg built-in `OpusAudioDecoder` (`libavcodec` `--enable-decoder=opus`) in `camcraft-core`, plus Mono/Stereo, PCM/Opus, and bitrate controls in `camcraft-gui`.
+- **Wi-Fi QR Code Pairing (`FR-03`) & True Manual Focus (`FR-05`):**
+  - Added pure-Kotlin ISO/IEC 18004 Byte-mode `QrCodeEncoder`, `WifiPairingQrDialog`, and `camcraft://<ip>:<port>?name=<device>` endpoint parsing in `camcraft-gui` (`normalize_endpoint()`).
+  - Exposed `min_focus_distance` (`LENS_INFO_MINIMUM_FOCUS_DISTANCE`) and `focus_distance` across `CCFT v1`, `CameraStreamManager`, `CamCraftStreamService`, and `camcraft-gui` with an `∞` reset control.
+- **VA-API Hardware Decode Runtime Probe & Android Instrumented Tests:**
+  - Added `DecoderOptions::prefer_hardware_decode` (`CAMCRAFT_DISABLE_HWDEC` override), `AV_HWDEVICE_TYPE_VAAPI` initialization, GPU-to-CPU surface transfer (`av_hwframe_transfer_data`), and automatic software fallback.
+  - Added `androidTest` Compose UI & `CameraEnumerator` instrumented test suite (`CamCraftScreenInstrumentedTest.kt`).
+- **PR Agent Multi-Model Fallback:** Added comma-separated model candidate fallback in `.github/scripts/pr_review_agent.py` so temporary `HTTP 404`/`503` model outages fail over cleanly.
+
+### Changed
+- **CameraX 1.7.0 Migration & Modular Architecture:**
+  - Migrated deprecated Camera2 interop APIs in `CameraStreamManager.kt` (`cameraInfo.cameraId`, `applyCamera2InteropAsync`, `builder.camera2Interop`) and added `compatThreadId` helper in `CamCraftStreamServiceTest.kt`.
+  - Modularized monolithic source files into `decoder_recovery.rs`/`decoder_transform.rs`, `camcraft-gui/src/panels/*`, and `android/.../ui/components/*`.
+- **Packaging & Tooling (`0.1.0`):** Updated version defaults to `0.1.0` across `desktop/Cargo.toml`, `android/app/build.gradle.kts`, RPM/DEB/AppImage packaging scripts, and `Justfile` (`setup-vmic`, `build-rpm`, `run-cli-usb`, `run-cli-adb`).
+
 ### Fixed
 - **Desktop USB AOA, Session Teardown, Heartbeat & Update Restart:**
-  - Replaced synchronous `USBDEVFS_BULK` IN reads with async URB submission/reaping (`USBDEVFS_SUBMITURB`, `poll`, `USBDEVFS_REAPURBNDELAY`, `USBDEVFS_DISCARDURB`) so partial ZLP-less chunks received before timeout/cancel are forwarded intact without corrupting the CCFT v1 stream (`BUG-01`).
-  - Made USB AOA Bulk OUT `ETIMEDOUT`/`EAGAIN`/`EINTR` errors retryable while active so initial heartbeat pings do not drop the connection before the Android USB accessory prompt is accepted (`BUG-02`).
-  - Removed orphaned `net_handle` tasks, propagated shutdown into `connect_aoa_device_with_shutdown`, joined AOA RX/TX worker threads before releasing the USB interface claim, and made `ActiveConnection::stop` async (`BUG-04`).
-  - Switched `HeartbeatPing` replies in `run_client_stream_loop` to non-blocking `try_send` so stalled outbound writers cannot deadlock receiver timeouts or shutdown (`BUG-13`).
-  - Preserved updated `binary_path` in `UpdateUiState::RestartRequired` so GUI "Restart Now" launches the newly installed AppImage or portable binary (`BUG-03`).
+  - Replaced synchronous `USBDEVFS_BULK` IN reads with async URB submission/reaping (`USBDEVFS_SUBMITURB`, `poll`, `USBDEVFS_REAPURBNDELAY`, `USBDEVFS_DISCARDURB`) and async `UrbReapRouter` TX/RX routing without replaying partial Bulk OUT writes (`BUG-01`, `BUG-02`).
+  - Removed orphaned `net_handle` tasks, propagated shutdown into `connect_aoa_device_with_shutdown` and `try_start_aoa_handshake`, joined AOA RX/TX worker threads before releasing USB interfaces, added explicit `AoaStreamHandle::Drop`/`detach`, and tagged `camcraft-gui` internal session events with monotonic connection IDs (`BUG-04`).
+  - Switched `HeartbeatPing` replies to dedicated prioritized `pong_tx`/`pong_rx` channels and checked `shutdown` immediately after TCP dial (`BUG-13`).
+  - Preserved updated `binary_path` in `UpdateUiState::RestartRequired` (`BUG-03`).
 - **Desktop Media Pipeline (`PipeWireCameraSink` & `DecoderSender`):**
-  - Fixed `PwPropertiesNewFn` FFI signature to use C variadic ABI (`...`), guarded PipeWire stream resolution changes with a renegotiation flag cleared on `add_buffer` so downscales cannot emit mismatched frames into stale buffers (`BUG-11`).
-  - Synchronized `DecoderSender` queue mutations and smart-drop evictions behind `op_lock` so concurrent cloned senders cannot drop `EnterStandby` or `Stop` commands (`BUG-12`).
-- **Android CameraX, H.264 Encoder & Streaming Service Lifecycle:**
-  - Restarted `H264SurfaceEncoder` (`VIDEO_CONFIG` + IDR) on camera lens switches as well as geometry/FPS changes and serialized stream state updates (`BUG-05`).
-  - Made `attachPreviewView`/`detachPreviewView` idempotent and rebound only `uiPreview` without tearing down live `encoderPreview` (`BUG-06`).
-  - Moved `H264SurfaceEncoder` create/release off the Main thread, coordinated safe deferred codec/surface release when `drainThread` stalls via `DrainReleaseCoordinator`, and closed transports before stopping audio/camera on teardown (`BUG-07`).
-  - Isolated stale-session `IOException` cleanup in `sendStreamPacket` so old writers cannot close newer active sessions (`BUG-09`).
-  - Ensured `handleClientSession` always exits `CONNECTED` on disconnect/bind failure and `startServer()` checks `activeSessionCloser != null` (`BUG-10`).
-  - Clamped `zoomRatio`, `exposureEv`, and `torchOn` to target camera capabilities on `ConfigureStream` (`BUG-14`), serialized `activeState` updates and ordered `CONTROL_ACK` emissions (`BUG-15`), and guarded `WifiNetworkMonitor`/mDNS registration/unregistration during Wi-Fi drops and `onDestroy()` (`BUG-16`).
-- **Android Audio Capture & Vendor HFR FPS Parsing:**
-  - Serialized `AudioStreamEngine.start()`/`stop()` transitions via `AudioLifecycleCoordinator` without deadlocking worker exit, and terminated capture loops immediately on negative `AudioRecord.read` returns even after partial frame bytes (`BUG-08`).
-  - Disambiguated vendor `CustomHFRFpsTable` stride-3 vs stride-5 layouts on lengths divisible by 15 using valid `(width, height, fps)` entry proportion (`BUG-18`).
-- **Android Status UI & In-App Updater:**
-  - Rendered `"USB Direct"` connections alongside `"127.0.0.1"` (`"USB ADB • 127.0.0.1"`) with the USB icon in `TopStatusHeader` (`BUG-17`).
-  - Used `applicationContext` for APK installer launches, escalated manual update checks over active silent startup checks via `UpdateCheckCoordinator`, resolved relative HTTP redirect `Location` headers with `URL(URL(current), next)`, and gated `"SHA-256 verified"` UI text on `checksumsUrl != null` (`BUG-19`).
+  - Fixed `PwPropertiesNewFn` FFI signature to C variadic ABI, handled `A -> B -> A` PipeWire resolution bounce with `pw_stream_trigger_process`, and synchronized `DecoderSender` queue mutations behind `op_lock` (`BUG-11`, `BUG-12`).
+- **Android CameraX, H.264 Encoder, Audio & Updater Lifecycle:**
+  - Consolidated CameraX encoder restart on lens/geometry changes, idempotent preview attach/detach, off-main-thread encoder teardown (`DrainReleaseCoordinator`), session-isolated stream packet cleanup, serialized control ACKs, capability clamping, Wi-Fi/mDNS guards, `AudioLifecycleCoordinator` orphan cleanup, `CustomHFRFpsTable` stride disambiguation, `"USB Direct"` header status, and update download-state protection (`BUG-05..10`, `BUG-14..19`).
 
 ## [0.0.3] - 2026-11-21
 
@@ -79,7 +87,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Maintainer-controlled GitHub Release CD (manual `workflow_dispatch` or `vX.Y.Z` tag push) producing Fedora x86_64 tarballs, generic Linux x86_64 tarballs, signed/fallback Android APKs, and `SHA256SUMS.txt`.
   - Secret-configured AI PR Review Agent (`AI_API_ENDPOINT`, `AI_API_KEY`, `AI_MODEL`).
 
-[Unreleased]: https://github.com/madhasoeki/CamCraft/compare/v0.0.3...HEAD
+[Unreleased]: https://github.com/madhasoeki/CamCraft/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/madhasoeki/CamCraft/releases/tag/v0.1.0
 [0.0.3]: https://github.com/madhasoeki/CamCraft/releases/tag/v0.0.3
 [0.0.2]: https://github.com/madhasoeki/CamCraft/releases/tag/v0.0.2
 [0.0.1]: https://github.com/madhasoeki/CamCraft/releases/tag/v0.0.1

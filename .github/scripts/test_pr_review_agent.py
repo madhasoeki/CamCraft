@@ -9,10 +9,12 @@ from pr_review_agent import (
     _is_permanent_http_error,
     build_diff_context,
     call_ai_chat_completion,
+    call_ai_chat_completion_with_fallback,
     extract_assistant_content,
     http_json,
     normalize_chat_endpoint,
     parse_ai_response_body,
+    parse_model_candidates,
     run_review,
     should_skip_file,
 )
@@ -417,6 +419,66 @@ class PrReviewAgentTests(unittest.TestCase):
                 )
         self.assertEqual(mock_urlopen_401.call_count, 1)
         self.assertTrue(str(err_401.exception).startswith("HTTP 401 from "))
+
+    def test_parse_model_candidates_trims_and_deduplicates(self) -> None:
+        self.assertEqual(
+            parse_model_candidates(" gpt-4.1-mini , gemini-2.5-flash, , gpt-4.1-mini "),
+            ["gpt-4.1-mini", "gemini-2.5-flash"],
+        )
+        self.assertEqual(parse_model_candidates(" , "), [])
+
+    def test_call_ai_chat_completion_with_fallback_recovers_after_404_or_503(self) -> None:
+        seen_calls: list[tuple[str, bool]] = []
+
+        def fake_requester(_url: str, **kwargs: object) -> tuple[int, dict[str, object]]:
+            body = kwargs["body"]
+            assert isinstance(body, dict)
+            model = str(body["model"])
+            seen_calls.append((model, bool(body.get("stream", False))))
+            if model == "missing-model":
+                raise RuntimeError("HTTP 404 from https://example.invalid: Entity not found")
+            if model == "flaky-model":
+                raise RuntimeError("HTTP 503 from https://example.invalid: Unavailable")
+            return 200, {"choices": [{"message": {"content": "Fallback review OK"}}]}
+
+        used_model, resp = call_ai_chat_completion_with_fallback(
+            "https://example.invalid/v1/chat/completions",
+            "secret-token",
+            {"messages": []},
+            models=["missing-model", "flaky-model", "healthy-model"],
+            requester=fake_requester,
+        )
+        self.assertEqual(used_model, "healthy-model")
+        self.assertEqual(extract_assistant_content(resp), "Fallback review OK")
+        self.assertEqual(
+            seen_calls,
+            [
+                ("missing-model", False),
+                ("flaky-model", False),
+                ("flaky-model", True),
+                ("healthy-model", False),
+            ],
+        )
+
+    def test_call_ai_chat_completion_with_fallback_stops_immediately_on_401(self) -> None:
+        seen_models: list[str] = []
+
+        def fake_requester(_url: str, **kwargs: object) -> tuple[int, dict[str, object]]:
+            body = kwargs["body"]
+            assert isinstance(body, dict)
+            seen_models.append(str(body["model"]))
+            raise RuntimeError("HTTP 401 from https://example.invalid: Unauthorized")
+
+        with self.assertRaises(RuntimeError) as err_ctx:
+            call_ai_chat_completion_with_fallback(
+                "https://example.invalid/v1/chat/completions",
+                "bad-token",
+                {"messages": []},
+                models=["first-model", "second-model"],
+                requester=fake_requester,
+            )
+        self.assertEqual(seen_models, ["first-model"])
+        self.assertTrue(str(err_ctx.exception).startswith("HTTP 401 from "))
 
 
 if __name__ == "__main__":

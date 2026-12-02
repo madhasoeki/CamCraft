@@ -20,14 +20,14 @@
 
 ## Highlights
 
-- **High-Resolution, 60 FPS Hardware Pipeline:** Streams `1280x720`, `1920x1080`, and `3840x2160` (device-dependent) up to **60 FPS** using Android CameraX + `MediaCodec` hardware H.264 surface encoding and FFmpeg `AV_CODEC_FLAG_LOW_DELAY` decoding in Rust.
+- **High-Resolution, 60 FPS Hardware Pipeline:** Streams `1280x720`, `1920x1080`, and `3840x2160` (device-dependent) up to **60 FPS** using Android CameraX + `MediaCodec` hardware H.264 surface encoding and FFmpeg `AV_CODEC_FLAG_LOW_DELAY` decoding in Rust (with runtime VA-API hardware decode probing and automatic software fallback).
 - **USB & Wireless Transport:**
   - **USB Direct (AOA v1 Plug & Play):** Zero-config direct USB bulk transport — no Developer Options or USB Debugging required (just plug in USB and tap **Allow** on Android; Legacy ADB `--adb` remains available as an option).
-  - **Wi-Fi LAN:** Automatic `_camcraft._tcp.` mDNS discovery (with dual-NIC subnet routing) plus manual `IP:Port` fallback and instant IDR keyframe recovery.
+  - **Wi-Fi LAN & QR Pairing:** Automatic `_camcraft._tcp.` mDNS discovery (with dual-NIC subnet routing), QR Code pairing (`camcraft://<ip>:<port>?name=<device>`), manual `IP:Port` fallback, and instant IDR keyframe recovery.
 - **Native Linux Virtual Devices:**
   - **Zero-Setup PipeWire Virtual Camera (+ Legacy V4L2 Fallback):** Streams directly into PipeWire as `"CamCraft Virtual Camera"` via runtime-loaded `libpipewire-0.3` (no kernel modules required!), with automatic fallback to `v4l2loopback` (`/dev/video10`) when needed — ready for OBS Studio, Discord / Vesktop, Chromium, Firefox, and Zoom.
-  - **Virtual Microphone:** Forwards 48 kHz mono 16-bit PCM microphone audio into a PipeWire/PulseAudio virtual source (`"CamCraft Virtual Mic"`) with a live dBFS LED VU meter.
-- **Two-Way Studio Controls:** Switch lenses (front / back / ultrawide), resolution, FPS, bitrate (4–40 Mbps), zoom, exposure compensation (EV), autofocus, torch, horizontal mirror, 90° rotation, and audio mute from either desktop GUI or phone.
+  - **Virtual Microphone (Mono / Stereo, PCM / Opus):** Forwards 48 kHz mono or stereo microphone audio (`pcm_s16le` or Opus 32–256 kbps via `MediaCodec` + FFmpeg Opus decoder) into a PipeWire/PulseAudio virtual source (`"CamCraft Virtual Mic"`) with a live dBFS LED VU meter.
+- **Two-Way Studio Controls:** Switch lenses (front / back / ultrawide), resolution, FPS, bitrate (4–40 Mbps), zoom, exposure compensation (EV), autofocus or True Manual Focus (`LENS_FOCUS_DISTANCE`), torch, horizontal mirror, 90° rotation, audio layout/codec/bitrate, and mute from either desktop GUI or phone.
 - **Built for Long Sessions:** Automatic 2-second reconnection with a non-freezing Standby Frame (`"CAMCRAFT - RECONNECTING..."`), **Eco / Balanced / Crisp** laptop preview profiles, and an **OLED Battery Saver** black overlay (`0.01f` brightness + anti-burn-in drift) on Android.
 - **Seamless In-App Updates:** Desktop (`camcraft-gui` / `camcraft-cli`) and Android check GitHub Releases automatically and verify `SHA256SUMS.txt` — AppImages and portable archives update in place, `.rpm`/`.deb` packages download cleanly with ready-to-run install commands, and Android launches the APK installer directly.
 
@@ -140,7 +140,7 @@ camcraft-cli update
 ### In-App Updates
 - **Desktop GUI:** Checks GitHub Releases silently at startup and shows a non-intrusive top banner when a new version is available. AppImage and portable installs update in place with a **Restart Now** prompt; `.rpm` / `.deb` installs download and verify the package with `SHA256SUMS.txt`, launch your system installer, and display the exact terminal command if needed. You can also check manually under **Connect → App Version & Updates**.
 - **Desktop CLI:** Run `camcraft-cli update` (updates AppImage/portable binaries in place, or downloads and verifies the `.rpm`/`.deb` package and prints the install command).
-- **Android:** Checks GitHub Releases at startup (or tap the version badge e.g. `v0.0.1` in the top status card), verifies `SHA256SUMS.txt`, and opens the Android installer directly.
+- **Android:** Checks GitHub Releases at startup (or tap the version badge e.g. `v0.1.0` in the top status card), verifies `SHA256SUMS.txt`, and opens the Android installer directly.
 
 ---
 
@@ -154,7 +154,7 @@ Every Pull Request (`opened`, `reopened`, `ready_for_review`, `synchronize`) —
 | :--- | :--- | :--- |
 | `AI_API_ENDPOINT` | Yes | Base URL or full `/chat/completions` URL (e.g. `https://api.openai.com/v1`, `https://openrouter.ai/api/v1`, `https://generativelanguage.googleapis.com/v1beta/openai`, `https://api.deepseek.com/v1`) |
 | `AI_API_KEY` | Yes | Provider API key / Bearer token |
-| `AI_MODEL` | Yes | Model identifier string (e.g. `gpt-4.1-mini`, `gemini-2.5-flash`, `anthropic/claude-sonnet-4`) |
+| `AI_MODEL` | Yes | Model identifier string or comma-separated fallback list (e.g. `gpt-4.1-mini,gemini-2.5-flash`) |
 
 If any of these three secrets are unset (including on external fork PRs where secrets are withheld), the PR Agent exits cleanly without failing the workflow.
 
@@ -164,11 +164,11 @@ Merging a Pull Request into `main` **never** publishes a release automatically. 
 
 - **Option A — Tag Push:**
   ```bash
-  git tag -a v0.0.2 -m "Release v0.0.2"
-  git push origin v0.0.2
+  git tag -a v0.1.0 -m "Release v0.1.0"
+  git push origin v0.1.0
   ```
 - **Option B — GitHub Actions UI:**
-  Go to **Actions → Release → Run workflow**, enter the SemVer tag (e.g. `v0.0.2`), and choose whether to mark it as draft/prerelease.
+  Go to **Actions → Release → Run workflow**, enter the SemVer tag (e.g. `v0.1.0`), and choose whether to mark it as draft/prerelease.
 
 #### Optional: Persistent Android Release Signing Secrets
 If you want release APKs signed with a persistent release keystore instead of the CI debug fallback key, add these four Repository Secrets:

@@ -26,7 +26,7 @@
     end
   end
   if v == "" then
-    v = "0.0.1"
+    v = "0.1.0"
   end
   v = v:gsub("^[vV]", ""):gsub("-", "~")
   print(v)
@@ -136,5 +136,8 @@ gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || :
 %attr(0644,root,root) /usr/lib/udev/rules.d/70-camcraft-aoa.rules
 
 %changelog
+* Wed Dec 02 2026 ArtCraft <maintainers@artcraft.org> - 0.1.0-1
+- Add Stereo/Mono + PCM/Opus audio streaming, Wi-Fi QR code pairing, True Manual Focus, VA-API hwaccel probe, and AOA/PipeWire stability fixes
+
 * Sat Nov 21 2026 ArtCraft <maintainers@artcraft.org> - 0.0.1-1
 - Initial CamCraft RPM package with udev AOA rules and desktop integration

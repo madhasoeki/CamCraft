@@ -8,7 +8,7 @@ RAW_VERSION="${1:-${VERSION:-}}"
 if [[ -z "${RAW_VERSION}" ]]; then
     RAW_VERSION="$(awk -F'"' '/^version = / {print $2; exit}' "${REPO_ROOT}/desktop/Cargo.toml")"
 fi
-RAW_VERSION="${RAW_VERSION:-0.0.1}"
+RAW_VERSION="${RAW_VERSION:-0.1.0}"
 RAW_VERSION="${RAW_VERSION#v}"
 RAW_VERSION="${RAW_VERSION#V}"
 

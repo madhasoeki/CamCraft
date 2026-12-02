@@ -140,22 +140,22 @@ Menutup GitHub Issue **`#28` (`[Feature]: Stereo audio`)** dan melengkapi **PLAN
 
 ## Tahap 5 — P1: Kebersihan Repo, Dokumentasi, Packaging & Rilis `v0.1.0`
 
-1. **Sinkronisasi Dokumentasi & Skrip:**
-   - [docs/PROTOCOL.md](docs/PROTOCOL.md) §2: perbaiki typo judul `18 Bytes Fixed` dan teks `18 byte` menjadi **`20 Bytes Fixed`** agar sesuai dengan tabel offset `0..20` dan kode `PacketHeader`.
-   - [Justfile](Justfile):
-     - Perbaiki `build-rpm` agar meneruskan `--define "_privlibdir ..."` (atau membangun minimal FFmpeg) agar sesuai dengan `camcraft.spec`.
-     - Perbaiki `run-cli-usb` agar tidak memaksa `usb-tunnel` (ADB) ketika default CLI adalah USB AOA (buat target terpisah `run-cli-adb` bila perlu).
-     - Perbarui `setup-vmic` agar mendukung parameter stereo bila dibutuhkan.
-   - [packaging/linux/camcraft.spec](packaging/linux/camcraft.spec), [build-deb.sh](packaging/linux/build-deb.sh), [build-appimage.sh](packaging/linux/build-appimage.sh): sinkronkan versi fallback (`0.0.1` -> `0.1.0`) dan perbarui entri `%changelog` pada `camcraft.spec`.
-   - [README.md](README.md): perbarui contoh versi (`v0.0.1` / `v0.0.2`) dan dokumentasikan opsi audio stereo/Opus bila Tahap 2 selesai.
-2. **Perbaikan AI PR Review Agent CI:**
-   - Pada run PR `#22`, job `AI Code Review` (`.github/scripts/pr_review_agent.py`) sempat gagal dengan `HTTP 503` / `[antigravity/gemini-4-argon-high] [404] Entity not found`. Periksa secret repository `AI_MODEL` / `AI_API_ENDPOINT` agar menggunakan model yang aktif atau fallback yang tangguh.
-3. **Graphify Baseline & Pembersihan Worktree:**
-   - Jalankan `graphify .` (`just graph`) untuk menghasilkan `graphify-out/GRAPH_REPORT.md` & `graphify-out/graph.json` sesuai aturan di [AGENTS.md](AGENTS.md).
-   - Bersihkan worktree git lokal yang sudah tidak terpakai (`fix_pr_19_camera_stream`, `tcp_usb_retirement_logic`).
-4. **Persiapan Rilis `v0.1.0`:**
-   - Konfigurasikan repository secrets Android release signing (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) agar APK rilis `.github/workflows/release.yml` tidak memakai debug fallback key.
-   - Bump versi ke `0.1.0` di [desktop/Cargo.toml](desktop/Cargo.toml), [android/app/build.gradle.kts](android/app/build.gradle.kts), dan [CHANGELOG.md](CHANGELOG.md), lalu tag & terbitkan rilis `v0.1.0`.
+- [x] **1. Sinkronisasi Dokumentasi & Skrip:**
+  - [docs/PROTOCOL.md](docs/PROTOCOL.md) §2 sudah disinkronkan menjadi **`20 Bytes Fixed`** dan **`20 byte`**.
+  - [Justfile](Justfile): memperbarui `build-rpm` (membangun minimal private FFmpeg + `$ORIGIN` RPATH + `--define "_privlibdir ..."`), memisahkan `run-cli-usb` (USB AOA default) dan `run-cli-adb` (legacy ADB), serta menambahkan parameter opsional `channels="1"`/`"2"` di `setup-vmic`.
+  - [packaging/linux/camcraft.spec](packaging/linux/camcraft.spec), [build-deb.sh](packaging/linux/build-deb.sh), [build-appimage.sh](packaging/linux/build-appimage.sh): menyinkronkan versi fallback (`0.0.1` -> `0.1.0`) dan menambahkan entri `%changelog` `0.1.0-1` pada `camcraft.spec`.
+  - [README.md](README.md): memperbarui contoh versi ke `v0.1.0` serta mendokumentasikan audio Stereo/Opus, pairing QR Code `camcraft://`, True Manual Focus, VA-API probe, dan daftar model fallback `AI_MODEL`.
+- [x] **2. Fallback Multi-Model AI PR Review Agent:**
+  - Memperbarui `.github/scripts/pr_review_agent.py` dan unit test di `test_pr_review_agent.py` untuk mendukung daftar model dipisah koma (`parse_model_candidates`, `call_ai_chat_completion_with_fallback`) dengan fail-fast pada `HTTP 401/403` dan failover otomatis pada `HTTP 404/503`.
+- [ ] *(Tindakan Maintainer — GitHub Settings)*: Pastikan Repository Secrets `AI_MODEL` / `AI_API_ENDPOINT` berisi model aktif (atau daftar cadangan dipisah koma).
+- [x] **3. Graphify Baseline & Pembersihan Worktree:**
+  - Menjalankan `graphify update . --no-cluster` + `graphify cluster-only . --no-label --no-viz` untuk menghasilkan `graphify-out/graph.json` & `graphify-out/GRAPH_REPORT.md`.
+  - Membersihkan worktree git lama yang sudah ter-merge (`fix_pr_19_camera_stream`, `tcp_usb_retirement_logic` sudah tidak terdaftar).
+- [x] **4a. Bump Versi & Changelog `v0.1.0`:**
+  - Memperbarui versi default ke `0.1.0` (Android `versionCode = 100`) pada [desktop/Cargo.toml](desktop/Cargo.toml), `desktop/Cargo.lock`, [android/app/build.gradle.kts](android/app/build.gradle.kts), dan [CHANGELOG.md](CHANGELOG.md).
+- [ ] **4b. Tindakan Maintainer — Signing & Publikasi Tag `v0.1.0`:**
+  - *(Opsional disarankan)* Konfigurasikan repository secrets Android release signing (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) agar `.github/workflows/release.yml` tidak memakai debug fallback key.
+  - Uji checklist perangkat fisik pada sub-bab 4.1 & 4.4 di mesin Fedora + Android target, lalu buat dan push tag `v0.1.0` (atau jalankan workflow **Actions → Release**) untuk menerbitkan GitHub Release resmi.
 
 ---
 

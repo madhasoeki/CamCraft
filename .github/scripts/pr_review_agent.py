@@ -474,6 +474,65 @@ def _is_permanent_http_error(err: Exception) -> bool:
     return msg.startswith(("HTTP 400", "HTTP 401", "HTTP 403", "HTTP 404", "HTTP 422"))
 
 
+def _is_auth_http_error(err: Exception) -> bool:
+    msg = str(err)
+    return msg.startswith(("HTTP 401", "HTTP 403"))
+
+
+def parse_model_candidates(model_spec: str) -> list[str]:
+    candidates: list[str] = []
+    seen: set[str] = set()
+    for part in model_spec.split(","):
+        cleaned = part.strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            candidates.append(cleaned)
+    return candidates
+
+
+def call_ai_chat_completion_with_fallback(
+    chat_url: str,
+    api_key: str,
+    payload: dict[str, Any],
+    models: list[str],
+    timeout: float = 90.0,
+    total_timeout: float = 180.0,
+    requester: Callable[..., tuple[int, Any]] = http_json,
+) -> tuple[str, dict[str, Any]]:
+    if not models:
+        raise ValueError("AI_MODEL must contain at least one model name")
+
+    deadline = time.monotonic() + total_timeout
+    last_err: Exception | None = None
+    for idx, candidate in enumerate(models):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        candidate_payload = {**payload, "model": candidate}
+        try:
+            resp = call_ai_chat_completion(
+                chat_url,
+                api_key,
+                candidate_payload,
+                timeout=timeout,
+                total_timeout=remaining,
+                requester=requester,
+            )
+            return candidate, resp
+        except RuntimeError as err:
+            if _is_auth_http_error(err):
+                raise
+            last_err = err
+            if idx + 1 < len(models):
+                print(
+                    f"Model `{candidate}` failed ({err}); falling back to `{models[idx + 1]}`...",
+                    flush=True,
+                )
+
+    assert last_err is not None
+    raise last_err
+
+
 def call_ai_chat_completion(
     chat_url: str,
     api_key: str,
@@ -665,8 +724,16 @@ def run_review(env: dict[str, str] | None = None) -> int:
     )
 
     chat_url = normalize_chat_endpoint(endpoint)
+    models = parse_model_candidates(model)
+    if not models:
+        print(
+            "PR Agent skipped: AI_MODEL did not contain any valid model identifier.",
+            file=sys.stderr,
+        )
+        return 0
+
     ai_payload = {
-        "model": model,
+        "model": models[0],
         "temperature": 0.2,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -674,8 +741,18 @@ def run_review(env: dict[str, str] | None = None) -> int:
         ],
     }
 
-    print(f"Sending PR #{pr_number} diff ({len(files)} files) to model `{model}`...", flush=True)
-    ai_resp = call_ai_chat_completion(chat_url, api_key, ai_payload, timeout=90, total_timeout=180.0)
+    print(
+        f"Sending PR #{pr_number} diff ({len(files)} files) to model(s) `{', '.join(models)}`...",
+        flush=True,
+    )
+    used_model, ai_resp = call_ai_chat_completion_with_fallback(
+        chat_url,
+        api_key,
+        ai_payload,
+        models=models,
+        timeout=90,
+        total_timeout=180.0,
+    )
     review_text = extract_assistant_content(ai_resp)
 
     final_comment = (
@@ -683,7 +760,7 @@ def run_review(env: dict[str, str] | None = None) -> int:
         f"## CamCraft AI PR Review\n\n"
         f"{review_text}\n\n"
         f"---\n"
-        f"*Reviewed by **CamCraft PR Agent** (`{model}`) at commit `{short_sha}`. "
+        f"*Reviewed by **CamCraft PR Agent** (`{used_model}`) at commit `{short_sha}`. "
         f"Maintainers can comment `/review` to re-run this review.*"
     )
 
