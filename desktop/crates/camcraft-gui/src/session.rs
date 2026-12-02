@@ -34,7 +34,7 @@ use camcraft_protocol::{ControlAck, ControlCmd, ControlHello, DEFAULT_PORT};
 use crossbeam_channel::{Receiver, Sender};
 use eframe::egui;
 use tokio::sync::mpsc;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 const AUDIO_METER_REPAINT_MIN_INTERVAL: Duration = Duration::from_millis(66);
 const CLIENT_TASK_STOP_TIMEOUT: Duration = Duration::from_secs(5);

@@ -2313,7 +2313,7 @@ mod tests {
         // and `should_clear_renegotiating_on_param_changed` handles A -> B -> A bounce safely.
         let pod = build_video_enum_format_pod_for_format(SPA_VIDEO_FORMAT_I420, 1920, 1080, 60);
         assert_eq!(
-            parse_video_format_and_size_from_pod(pod.as_bytes()),
+            parse_video_format_and_size_from_pod(&pod.to_bytes()),
             (Some(SPA_VIDEO_FORMAT_I420), Some((1920, 1080)))
         );
         assert!(should_clear_renegotiating_on_param_changed(
