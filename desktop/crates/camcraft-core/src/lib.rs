@@ -227,6 +227,8 @@ pub mod client;
 
 /// Bounded video/audio frame queues and H.264/Opus decoders (Stage 4 / Stage 7).
 pub mod decoder;
+mod decoder_recovery;
+mod decoder_transform;
 
 /// LAN mDNS service discovery for `_camcraft._tcp.local.` (Stage 6).
 pub mod discovery;

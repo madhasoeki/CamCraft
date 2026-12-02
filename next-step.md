@@ -97,37 +97,40 @@ Menutup GitHub Issue **`#28` (`[Feature]: Stereo audio`)** dan melengkapi **PLAN
 ## Tahap 4 — P1: Performa Hardware Decode, Refactoring Monolit & Pengujian Nyata
 
 ### 4.1 Akselerasi Hardware Decode (`desktop/crates/camcraft-core/src/decoder.rs`)
-- **Temuan audit:** `decoder.rs` saat ini baru mengonfigurasi decoding software (`AV_CODEC_FLAG_LOW_DELAY` + `AV_CODEC_FLAG2_FAST`, `thread_count = 2`), belum ada implementasi VA-API / NVDEC / QSV.
-- **Tindakan:**
-  - Evaluasi dukungan VA-API / hardware decode bersama `packaging/linux/build-minimal-ffmpeg.sh` (pastikan apakah minimal LGPL FFmpeg tetap ringan bila mengaktifkan hwaccel VA-API + `libva` runtime probe dengan fallback otomatis ke software `h264`).
-  - Benchmark pemakaian CPU & RAM di Fedora agar memenuhi target `PRD.md` §5 (`CPU < 8%`, `RSS < 80 MB`, latensi USB `<= 35 ms`, Wi-Fi `<= 60 ms`).
+- [x] **Runtime Probe VA-API & Fallback Otomatis ke Software (`h264`):**
+  - Menambahkan `DecoderOptions::prefer_hardware_decode` (default `true`, dapat dimatikan via `CAMCRAFT_DISABLE_HWDEC=1`/`true`), inisialisasi `AV_HWDEVICE_TYPE_VAAPI` (`av_hwdevice_ctx_create`), transfer surface GPU (`av_hwframe_transfer_data`), dan fallback otomatis ke decoder software tanpa memutus stream bila VA-API tidak tersedia.
+  - Menambahkan komentar dokumentasi pada `packaging/linux/build-minimal-ffmpeg.sh` terkait trade-off `--disable-autodetect` pada build minimal FFmpeg yang portabel.
+- [ ] **Benchmark Fisik di Mesin Fedora Target:**
+  - Mengukur pemakaian CPU (`< 8%`), RAM (`RSS < 80 MB`), serta latensi end-to-end (USB `<= 35 ms`, Wi-Fi `<= 60 ms`) pada host Fedora dengan GPU nyata.
 
 ### 4.2 Migrasi Deprecation CameraX 1.7.0
-- Build pasca-upgrade `camerax 1.7.0` menghasilkan warning deprecation Camera2 interop di `CameraStreamManager.kt`:
-  - `Camera2Interop.Extender` → migrasi ke `builder.camera2Interop { ... }` / `SessionConfig.Builder`.
-  - `Camera2CameraInfo` → migrasi ke extension properties `cameraInfo.cameraId` / `cameraInfo.cameraCharacteristics`.
-  - `Camera2CameraControl` & `CaptureRequestOptions` → migrasi ke `cameraControl.applyCamera2Interop { ... }` / `applyCamera2InteropAsync`.
-- Serta warning deprecated `Thread.id` di `CamCraftStreamServiceTest.kt` (ganti ke `threadId()` atau helper kompatibel minSdk 29).
+- [x] **Eliminasi Warning Deprecation `CameraStreamManager.kt` & `CamCraftStreamServiceTest.kt`:**
+  - Memigrasikan `Camera2CameraInfo` ke extension property `cameraInfo.cameraId`.
+  - Memigrasikan `Camera2CameraControl` & `CaptureRequestOptions` ke `control.applyCamera2InteropAsync { ... }`.
+  - Memigrasikan `setStreamUseCase` ke `builder.camera2Interop { this.streamUseCase = ... }` dan menambahkan `@Suppress("DEPRECATION")` terarah pada jalur `Camera2Interop.Extender` untuk `TEMPLATE_RECORD` / capture callback hingga migrasi penuh ke `SessionConfig`.
+  - Menambahkan helper `compatThreadId(thread: Thread)` di `CamCraftStreamServiceTest.kt` untuk menghilangkan warning `Thread.id` sekaligus tetap kompatibel dengan `minSdk = 29` dan JDK 17/21.
 
-### 4.3 Pemecahan File Monolit (Ukuran Pasca-Merge Aktual)
-Beberapa file inti telah tumbuh sangat besar dan perlu dipecah agar mudah dirawat oleh developer & agen AI:
+### 4.3 Pemecahan File Monolit (Bertahap Tanpa Breaking Public API)
+- [x] **Modularisasi Awal Core & UI (`decoder.rs`, `panels.rs`, `CamCraftScreen.kt`):**
+  - `desktop/crates/camcraft-core/src/decoder.rs` → mengekstrak `decoder_recovery.rs` dan `decoder_transform.rs` (beserta re-export `pub use`).
+  - `desktop/crates/camcraft-gui/src/panels.rs` → dipecah ke modul `panels/` (`mod.rs`, `header.rs`, `preview.rs`, `connect.rs`, `camera.rs`, `audio.rs`).
+  - `android/.../ui/CamCraftScreen.kt` → mengekstrak `ui/components/` (`WifiPairingQrDialog.kt`, `ControlDock.kt`, `UpdateBanner.kt`).
+- [ ] *(Opsional Pasca-`v0.1.0`)* Pemecahan lanjutan file besar lainnya (`CamCraftStreamService.kt`, `CameraStreamManager.kt`, `vcam_pw.rs`, `usb_aoa.rs`, `session.rs`, `updater.rs`, `discovery.rs`) sesuai kebutuhan pemeliharaan:
 
-| File | Baris | Rencana Pemecahan |
-| :--- | ---: | :--- |
-| `android/.../network/CamCraftStreamService.kt` | 3.327 | Pisah transport server (`TcpStreamServer`, `AoaSessionRunner`), state/control dispatcher (`ControlCommandHandler`), dan Android `Service` lifecycle. |
-| `android/.../camera/CameraStreamManager.kt` | 2.995 | Pisah slot/generation state machine, CameraX binding/interop, dan listener/control handler. |
-| `desktop/crates/camcraft-core/src/decoder.rs` | 2.618 | Pisah `standby.rs` (standby frame generator), `transform.rs` (YUV420P mirror/rotate), dan `decoder.rs` (FFmpeg worker & queue). |
-| `desktop/crates/camcraft-core/src/vcam_pw.rs` | 2.216 | Pisah raw FFI bindings (`pw_ffi.rs`), format/POD builder (`pw_pod.rs`), dan sink lifecycle (`vcam_pw.rs`). |
-| `desktop/crates/camcraft-core/src/usb_aoa.rs` | 2.156 | Pisah raw `usbdevfs` URB/ioctl (`aoa_urb.rs`), device enumerator/udev (`aoa_udev.rs`), dan worker stream (`usb_aoa.rs`). |
-| `desktop/crates/camcraft-gui/src/panels.rs` | 2.024 | Pisah per tab: `panels/header.rs`, `panels/preview.rs`, `panels/connect.rs`, `panels/camera.rs`, `panels/audio.rs`. |
-| `desktop/crates/camcraft-gui/src/session.rs` | 2.019 | Pisah state snapshot/command types dan supervisor loop. |
-| `desktop/crates/camcraft-core/src/updater.rs` | 1.778 | Pisah install-kind detector, verifier/downloader, dan installer/restart executor. |
-| `desktop/crates/camcraft-core/src/discovery.rs` | 1.696 | Pisah wire parser RFC 6762/6763 dan scanner runtime. |
-| `android/.../ui/CamCraftScreen.kt` | 1.497 | Pisah sub-komponen ke `ui/components/` (`StatusHeader.kt`, `ViewfinderStage.kt`, `ControlDock.kt`, `UpdateBanner.kt`). |
+| File | Fokus Pemecahan Lanjutan |
+| :--- | :--- |
+| `android/.../network/CamCraftStreamService.kt` | Pisah transport server (`TcpStreamServer`, `AoaSessionRunner`), control dispatcher, dan Android `Service` lifecycle. |
+| `android/.../camera/CameraStreamManager.kt` | Pisah slot/generation state machine, CameraX binding/interop, dan control handler. |
+| `desktop/crates/camcraft-core/src/vcam_pw.rs` | Pisah raw FFI bindings, format/POD builder, dan sink lifecycle. |
+| `desktop/crates/camcraft-core/src/usb_aoa.rs` | Pisah raw `usbdevfs` URB/ioctl, device enumerator/udev, dan worker stream. |
+| `desktop/crates/camcraft-gui/src/session.rs` | Pisah state snapshot/command types dan supervisor loop. |
+| `desktop/crates/camcraft-core/src/updater.rs` | Pisah install-kind detector, verifier/downloader, dan installer executor. |
+| `desktop/crates/camcraft-core/src/discovery.rs` | Pisah wire parser RFC 6762/6763 dan scanner runtime. |
 
 ### 4.4 Pengujian End-to-End & Hardware Nyata
-- Tambahkan suite **`androidTest`** (saat ini direktori `android/app/src/androidTest` belum ada) untuk menguji binding CameraX, Compose UI semantics/OLED Saver, dan `MediaCodec` surface di emulator/device nyata.
-- Lakukan checklist verifikasi perangkat nyata (Fedora Linux + HP Android):
+- [x] **Suite `androidTest` Compose UI & CameraEnumerator:**
+  - Menambahkan dependensi test Compose UI / AndroidX Test Runner di `gradle/libs.versions.toml` & `android/app/build.gradle.kts` serta membuat `android/app/src/androidTest/java/org/artcraft/camcraft/ui/CamCraftScreenInstrumentedTest.kt` (`assembleDebugAndroidTest` terverifikasi hijau).
+- [ ] **Checklist Verifikasi Perangkat Fisik (Fedora Linux + HP Android):**
   1. USB AOA Plug & Play: tancap kabel -> klik Connect sebelum tap Allow di HP -> tap Allow -> stream 1080p@60fps jalan mulus, plus rapid disconnect/reconnect 10x tanpa `EBUSY`.
   2. Switch lensa (depan/belakang/ultrawide) pada resolusi & FPS identik + toggle OLED Saver + app background/foreground.
   3. Verifikasi `CamCraft Virtual Camera` (PipeWire & V4L2 fallback) dan `CamCraft Virtual Mic` di OBS Studio, Vesktop/Discord, Chromium (Google Meet), dan Firefox.

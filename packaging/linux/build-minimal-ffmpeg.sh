@@ -17,6 +17,8 @@ SRC_DIR="${WORK_DIR}/ffmpeg-${FFMPEG_VERSION}"
 rm -rf "${PREFIX_DIR}" "${PRIVLIB_DIR}"
 mkdir -p "${PREFIX_DIR}" "${PRIVLIB_DIR}"
 
+# Note: `--disable-autodetect` is kept intentional here so portable packages carry zero
+# third-party shared library dependencies (system FFmpeg builds probe VA-API at runtime).
 pushd "${SRC_DIR}" >/dev/null
 ./configure \
     --prefix="${PREFIX_DIR}" \

@@ -41,14 +41,14 @@ pub const PREVIEW_MIN_INTERVAL: Duration = Duration::from_millis(30);
 /// Cadence for keepalive standby frames while reconnecting (5 FPS keeps V4L2 consumers alive).
 pub const STANDBY_FRAME_INTERVAL: Duration = Duration::from_millis(200);
 
-/// Minimum interval between outbound keyframe recovery requests.
-pub const KEYFRAME_REQUEST_COOLDOWN: Duration = Duration::from_secs(1);
-
-/// Maximum expected inter-frame PTS gap (microseconds) before suspecting dropped packets.
-pub const MAX_INTER_FRAME_GAP_US: u64 = 500_000;
-
-/// Number of consecutive P-frames producing zero decoded pictures before requesting a keyframe.
-pub const MAX_EMPTY_P_FRAMES: u32 = 3;
+pub use crate::decoder_recovery::{
+    KEYFRAME_REQUEST_COOLDOWN, KeyframeRecoveryTracker, KeyframeRequestReason, MAX_EMPTY_P_FRAMES,
+    MAX_INTER_FRAME_GAP_US, PreDecodeAction,
+};
+pub use crate::decoder_transform::{
+    VideoTransform, copy_contiguous_rgba, copy_contiguous_yuv420p, copy_transformed_yuv420p,
+    extract_contiguous_rgba, extract_contiguous_yuv420p,
+};
 
 /// Creates a bounded crossbeam channel used to drop stale frames under backpressure (`docs/DESIGN.md` §3.1).
 #[must_use]
@@ -80,169 +80,6 @@ pub enum DecoderError {
 
     #[error("Corrupted or incomplete video frame decoded: {0}")]
     CorruptedFrame(String),
-}
-
-/// Reason why the decoder recovery tracker requested a fresh IDR keyframe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum KeyframeRequestReason {
-    MissingInitialKeyframe,
-    FrameDropped,
-    PtsDiscontinuity,
-    DecodeError,
-    ConsecutiveEmptyPFrames,
-}
-
-/// Decision produced by [`KeyframeRecoveryTracker::on_before_decode`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PreDecodeAction {
-    Decode,
-    DecodeAndRequest(KeyframeRequestReason),
-    SkipUntilKeyframe {
-        request: Option<KeyframeRequestReason>,
-    },
-}
-
-/// Pure, time-injectable state machine governing H.264 decoder recovery and keyframe requests.
-#[derive(Debug, Clone)]
-pub struct KeyframeRecoveryTracker {
-    cooldown: Duration,
-    has_decoded_keyframe: bool,
-    awaiting_keyframe: bool,
-    awaiting_reason: KeyframeRequestReason,
-    last_pts_us: Option<u64>,
-    consecutive_empty_p_frames: u32,
-    last_request_at: Option<Instant>,
-}
-
-impl Default for KeyframeRecoveryTracker {
-    fn default() -> Self {
-        Self::new(KEYFRAME_REQUEST_COOLDOWN)
-    }
-}
-
-impl KeyframeRecoveryTracker {
-    /// Creates a new recovery tracker enforcing `cooldown` between emitted requests.
-    #[must_use]
-    pub fn new(cooldown: Duration) -> Self {
-        Self {
-            cooldown,
-            has_decoded_keyframe: false,
-            awaiting_keyframe: false,
-            awaiting_reason: KeyframeRequestReason::MissingInitialKeyframe,
-            last_pts_us: None,
-            consecutive_empty_p_frames: 0,
-            last_request_at: None,
-        }
-    }
-
-    /// Resets stream-level baseline when new SPS/PPS `VIDEO_CONFIG` parameter sets arrive.
-    pub fn on_config_received(&mut self) {
-        self.has_decoded_keyframe = false;
-        self.consecutive_empty_p_frames = 0;
-        self.last_pts_us = None;
-    }
-
-    /// Records a frame drop detected via sequence discontinuity or queue backpressure.
-    pub fn on_frame_dropped(&mut self, now: Instant) -> Option<KeyframeRequestReason> {
-        self.awaiting_keyframe = true;
-        self.awaiting_reason = KeyframeRequestReason::FrameDropped;
-        self.consecutive_empty_p_frames = 0;
-        self.try_request(KeyframeRequestReason::FrameDropped, now)
-    }
-
-    /// Evaluates whether an incoming packet should be fed to FFmpeg or skipped until an IDR arrives.
-    pub fn on_before_decode(
-        &mut self,
-        pts_us: u64,
-        is_keyframe: bool,
-        now: Instant,
-    ) -> PreDecodeAction {
-        if is_keyframe {
-            self.last_pts_us = Some(pts_us);
-            return PreDecodeAction::Decode;
-        }
-
-        if !self.has_decoded_keyframe {
-            let request = self.try_request(KeyframeRequestReason::MissingInitialKeyframe, now);
-            return PreDecodeAction::SkipUntilKeyframe { request };
-        }
-
-        if self.awaiting_keyframe {
-            let request = self.try_request(self.awaiting_reason, now);
-            return PreDecodeAction::SkipUntilKeyframe { request };
-        }
-
-        if let Some(prev_pts) = self.last_pts_us {
-            let is_discontinuous =
-                pts_us < prev_pts || pts_us.saturating_sub(prev_pts) > MAX_INTER_FRAME_GAP_US;
-            self.last_pts_us = Some(pts_us);
-            if is_discontinuous
-                && let Some(reason) = self.try_request(KeyframeRequestReason::PtsDiscontinuity, now)
-            {
-                return PreDecodeAction::DecodeAndRequest(reason);
-            }
-        } else {
-            self.last_pts_us = Some(pts_us);
-        }
-
-        PreDecodeAction::Decode
-    }
-
-    /// Updates state after FFmpeg returns `Ok(())` for a packet that yielded `decoded_count` pictures.
-    pub fn on_decode_success(
-        &mut self,
-        pts_us: u64,
-        is_keyframe: bool,
-        decoded_count: usize,
-        now: Instant,
-    ) -> Option<KeyframeRequestReason> {
-        if decoded_count > 0 {
-            self.consecutive_empty_p_frames = 0;
-            self.last_pts_us = Some(pts_us);
-            if is_keyframe {
-                self.has_decoded_keyframe = true;
-                self.awaiting_keyframe = false;
-            }
-            return None;
-        }
-
-        if is_keyframe {
-            self.awaiting_keyframe = true;
-            self.awaiting_reason = KeyframeRequestReason::DecodeError;
-            return self.try_request(KeyframeRequestReason::DecodeError, now);
-        }
-
-        self.consecutive_empty_p_frames = self.consecutive_empty_p_frames.saturating_add(1);
-        if self.consecutive_empty_p_frames >= MAX_EMPTY_P_FRAMES {
-            self.awaiting_keyframe = true;
-            self.awaiting_reason = KeyframeRequestReason::ConsecutiveEmptyPFrames;
-            return self.try_request(KeyframeRequestReason::ConsecutiveEmptyPFrames, now);
-        }
-
-        None
-    }
-
-    /// Updates state when FFmpeg fails to decode or flags a frame as corrupt.
-    pub fn on_decode_error(&mut self, now: Instant) -> Option<KeyframeRequestReason> {
-        self.awaiting_keyframe = true;
-        self.awaiting_reason = KeyframeRequestReason::DecodeError;
-        self.consecutive_empty_p_frames = 0;
-        self.try_request(KeyframeRequestReason::DecodeError, now)
-    }
-
-    fn try_request(
-        &mut self,
-        reason: KeyframeRequestReason,
-        now: Instant,
-    ) -> Option<KeyframeRequestReason> {
-        match self.last_request_at {
-            Some(last) if now.saturating_duration_since(last) < self.cooldown => None,
-            _ => {
-                self.last_request_at = Some(now);
-                Some(reason)
-            }
-        }
-    }
 }
 
 /// Lightweight downscaled RGBA frame produced lazily for the desktop GUI preview.
@@ -339,6 +176,8 @@ pub struct DecoderOptions {
     /// Enables `AV_CODEC_FLAG2_FAST` on the FFmpeg codec context to skip non-essential
     /// post-processing on low-power hosts.
     pub fast_decode: bool,
+    /// Probes VA-API hardware H.264 decoding at startup with automatic software fallback.
+    pub prefer_hardware_decode: bool,
 }
 
 impl Default for DecoderOptions {
@@ -347,34 +186,7 @@ impl Default for DecoderOptions {
             enable_rgba: false,
             thread_count: 2,
             fast_decode: true,
-        }
-    }
-}
-
-/// Geometric mirror and clockwise rotation transform applied to decoded YUV420P frames.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct VideoTransform {
-    /// Mirror pixels horizontally before applying rotation (matches GUI UV transform order).
-    pub mirror_horizontal: bool,
-    /// Clockwise rotation in degrees (`0`, `90`, `180`, or `270`).
-    pub rotation_deg: u16,
-}
-
-impl VideoTransform {
-    /// Returns `true` if neither horizontal mirroring nor non-zero rotation is requested.
-    #[inline]
-    #[must_use]
-    pub const fn is_identity(self) -> bool {
-        !self.mirror_horizontal && self.rotation_deg.is_multiple_of(360)
-    }
-
-    /// Extracts [`VideoTransform`] from CCFT [`FrameFlags`].
-    #[inline]
-    #[must_use]
-    pub const fn from_flags(flags: FrameFlags) -> Self {
-        Self {
-            mirror_horizontal: flags.is_mirrored_h(),
-            rotation_deg: flags.rotation_degrees(),
+            prefer_hardware_decode: true,
         }
     }
 }
@@ -681,11 +493,66 @@ pub struct H264Decoder {
     decoder: ffmpeg_next::codec::decoder::Video,
     converter: FrameConverter,
     raw_frame: VideoFrame,
+    sw_frame: VideoFrame,
+    hardware_accelerated: bool,
     cached_config: Vec<u8>,
     pending_config: bool,
     packet_scratch: Vec<u8>,
     last_pts_us: u64,
     last_is_keyframe: bool,
+}
+
+fn try_create_vaapi_device_ctx() -> Option<*mut ffmpeg_next::ffi::AVBufferRef> {
+    if let Ok(val) = std::env::var("CAMCRAFT_DISABLE_HWDEC")
+        && (val == "1" || val.eq_ignore_ascii_case("true"))
+    {
+        return None;
+    }
+
+    let mut hw_ctx: *mut ffmpeg_next::ffi::AVBufferRef = std::ptr::null_mut();
+    // SAFETY: `hw_ctx` is a valid aligned out-pointer passed to `av_hwdevice_ctx_create`.
+    // On success (`ret == 0`), `hw_ctx` holds an owned `AVBufferRef` for VA-API decoding.
+    let ret = unsafe {
+        ffmpeg_next::ffi::av_hwdevice_ctx_create(
+            &raw mut hw_ctx,
+            ffmpeg_next::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ret == 0 && !hw_ctx.is_null() {
+        Some(hw_ctx)
+    } else {
+        None
+    }
+}
+
+fn transfer_hw_frame_if_needed(
+    raw_frame: &VideoFrame,
+    sw_frame: &mut VideoFrame,
+) -> Result<bool, DecoderError> {
+    // SAFETY: `raw_frame.as_ptr()` and `sw_frame.as_mut_ptr()` point to live `AVFrame`s owned
+    // by `VideoFrame`. If `raw_frame` is backed by a hardware surface (`hw_frames_ctx != null`),
+    // `av_hwframe_transfer_data` copies it into CPU memory in `sw_frame`.
+    unsafe {
+        let raw_ptr = raw_frame.as_ptr();
+        if raw_ptr.is_null() || (*raw_ptr).hw_frames_ctx.is_null() {
+            return Ok(false);
+        }
+        let sw_ptr = sw_frame.as_mut_ptr();
+        if sw_ptr.is_null() {
+            return Err(DecoderError::ContextInit(
+                "Hardware transfer destination AVFrame pointer is null".to_owned(),
+            ));
+        }
+        ffmpeg_next::ffi::av_frame_unref(sw_ptr);
+        let ret = ffmpeg_next::ffi::av_hwframe_transfer_data(sw_ptr, raw_ptr, 0);
+        if ret < 0 {
+            return Err(DecoderError::Ffmpeg(ffmpeg_next::Error::from(ret)));
+        }
+    }
+    Ok(true)
 }
 
 impl H264Decoder {
@@ -720,6 +587,25 @@ impl H264Decoder {
             }
         }
 
+        let mut hardware_accelerated = false;
+        if opts.prefer_hardware_decode
+            && let Some(hw_ctx) = try_create_vaapi_device_ctx()
+        {
+            // SAFETY: `context` wraps an initialized `AVCodecContext` before opening. Assigning
+            // `hw_device_ctx` transfers ownership of `hw_ctx` to FFmpeg; if `ptr` is null,
+            // `av_buffer_unref` frees `hw_ctx`.
+            unsafe {
+                let ptr = context.as_mut_ptr();
+                if !ptr.is_null() {
+                    (*ptr).hw_device_ctx = hw_ctx;
+                    hardware_accelerated = true;
+                } else {
+                    let mut ctx_ref = hw_ctx;
+                    ffmpeg_next::ffi::av_buffer_unref(&raw mut ctx_ref);
+                }
+            }
+        }
+
         // Configure bounded slice threading for parallel slice decoding without introducing frame latency
         let mut threading =
             ffmpeg_next::codec::threading::Config::kind(ffmpeg_next::codec::threading::Type::Slice);
@@ -728,18 +614,30 @@ impl H264Decoder {
 
         let decoder = context.decoder().video().map_err(DecoderError::Ffmpeg)?;
 
-        info!("H.264 low-delay video decoder initialized successfully");
+        if hardware_accelerated {
+            info!("H.264 VA-API hardware video decoder initialized");
+        } else {
+            debug!("VA-API unavailable or disabled; using low-delay software H.264 decoder");
+        }
 
         Ok(Self {
             decoder,
             converter: FrameConverter::new(opts.enable_rgba),
             raw_frame: VideoFrame::empty(),
+            sw_frame: VideoFrame::empty(),
+            hardware_accelerated,
             cached_config: Vec::new(),
             pending_config: false,
             packet_scratch: Vec::new(),
             last_pts_us: 0,
             last_is_keyframe: false,
         })
+    }
+
+    /// Returns `true` if a VA-API hardware device context was attached to this decoder.
+    #[must_use]
+    pub const fn is_hardware_accelerated(&self) -> bool {
+        self.hardware_accelerated
     }
 
     /// Caches a `VIDEO_CONFIG` packet containing SPS/PPS Annex-B NAL units so it is
@@ -836,9 +734,15 @@ impl H264Decoder {
                         .pts()
                         .and_then(|p| u64::try_from(p).ok())
                         .unwrap_or(pts_us);
+                    let use_sw = transfer_hw_frame_if_needed(&self.raw_frame, &mut self.sw_frame)?;
+                    let src_frame = if use_sw {
+                        &self.sw_frame
+                    } else {
+                        &self.raw_frame
+                    };
                     let decode_time_ms = decode_start.elapsed().as_secs_f32() * 1000.0;
                     let decoded = self.converter.convert(
-                        &self.raw_frame,
+                        src_frame,
                         frame_pts_us,
                         is_keyframe,
                         decode_time_ms,
@@ -921,19 +825,25 @@ impl H264Decoder {
             match self.decoder.receive_frame(&mut self.raw_frame) {
                 Ok(()) => {
                     self.validate_decoded_raw_frame(pts_us, is_keyframe)?;
+                    let use_sw = transfer_hw_frame_if_needed(&self.raw_frame, &mut self.sw_frame)?;
+                    let src_frame = if use_sw {
+                        &self.sw_frame
+                    } else {
+                        &self.raw_frame
+                    };
                     let decode_time_ms = decode_start.elapsed().as_secs_f32() * 1000.0;
                     let (out_w, out_h, yuv_slice) = self
                         .converter
-                        .extract_yuv420p_transformed(&self.raw_frame, transform)?;
+                        .extract_yuv420p_transformed(src_frame, transform)?;
                     on_yuv(out_w, out_h, yuv_slice, decode_time_ms);
 
                     if let Some(max_width) = preview_max_width() {
-                        let source_width = self.raw_frame.width();
-                        let source_height = self.raw_frame.height();
+                        let source_width = src_frame.width();
+                        let source_height = src_frame.height();
                         let mut rgba_buf = take_preview_buf();
                         let (preview_width, preview_height) = self
                             .converter
-                            .convert_preview_rgba_into(&self.raw_frame, max_width, &mut rgba_buf)?;
+                            .convert_preview_rgba_into(src_frame, max_width, &mut rgba_buf)?;
                         on_preview(PreviewFrame {
                             source_width,
                             source_height,
@@ -987,8 +897,14 @@ impl H264Decoder {
                 .pts()
                 .and_then(|p| u64::try_from(p).ok())
                 .unwrap_or(self.last_pts_us);
+            let use_sw = transfer_hw_frame_if_needed(&self.raw_frame, &mut self.sw_frame)?;
+            let src_frame = if use_sw {
+                &self.sw_frame
+            } else {
+                &self.raw_frame
+            };
             let decoded = self.converter.convert(
-                &self.raw_frame,
+                src_frame,
                 frame_pts_us,
                 self.last_is_keyframe,
                 0.0,
@@ -1026,211 +942,6 @@ impl H264Decoder {
         self.cached_config.clear();
         self.pending_config = false;
     }
-}
-
-#[inline]
-fn copy_plane_contiguous(src: &[u8], stride: usize, row_bytes: usize, rows: usize, dst: &mut [u8]) {
-    if row_bytes == 0 || rows == 0 {
-        return;
-    }
-    if stride == row_bytes {
-        let total = row_bytes * rows;
-        dst[..total].copy_from_slice(&src[..total]);
-    } else {
-        for (row, dst_row) in dst.chunks_exact_mut(row_bytes).take(rows).enumerate() {
-            let start = row * stride;
-            dst_row.copy_from_slice(&src[start..start + row_bytes]);
-        }
-    }
-}
-
-/// Copies plane data line-by-line into `dst` to ensure contiguous YUV420P memory layout
-/// without alignment padding, reusing `dst`'s allocation across frames.
-pub fn copy_contiguous_yuv420p(frame: &VideoFrame, width: u32, height: u32, dst: &mut Vec<u8>) {
-    let w = width as usize;
-    let h = height as usize;
-    let half_w = w / 2;
-    let half_h = h / 2;
-    let y_len = w * h;
-    let uv_len = half_w * half_h;
-    let total_bytes = y_len + 2 * uv_len;
-
-    dst.resize(total_bytes, 0);
-    if total_bytes == 0 {
-        return;
-    }
-
-    let (dst_y, dst_uv) = dst.split_at_mut(y_len);
-    let (dst_u, dst_v) = dst_uv.split_at_mut(uv_len);
-
-    copy_plane_contiguous(frame.data(0), frame.stride(0), w, h, dst_y);
-    copy_plane_contiguous(frame.data(1), frame.stride(1), half_w, half_h, dst_u);
-    copy_plane_contiguous(frame.data(2), frame.stride(2), half_w, half_h, dst_v);
-}
-
-#[inline]
-fn transform_plane_bytes(
-    src: &[u8],
-    stride: usize,
-    w: usize,
-    h: usize,
-    mirror_horizontal: bool,
-    rotation_deg: u16,
-    dst: &mut [u8],
-) {
-    if w == 0 || h == 0 {
-        return;
-    }
-
-    match rotation_deg % 360 {
-        90 => {
-            for dy in 0..w {
-                let sx = if mirror_horizontal { w - 1 - dy } else { dy };
-                let dst_row = &mut dst[dy * h..(dy + 1) * h];
-                for (dx, px) in dst_row.iter_mut().enumerate() {
-                    let sy = h - 1 - dx;
-                    *px = src[sy * stride + sx];
-                }
-            }
-        }
-        180 => {
-            for row in 0..h {
-                let src_row = &src[row * stride..row * stride + w];
-                let dst_y = h - 1 - row;
-                let dst_row = &mut dst[dst_y * w..(dst_y + 1) * w];
-                dst_row.copy_from_slice(src_row);
-                if !mirror_horizontal {
-                    dst_row.reverse();
-                }
-            }
-        }
-        270 => {
-            for dy in 0..w {
-                let sx = if mirror_horizontal { dy } else { w - 1 - dy };
-                let dst_row = &mut dst[dy * h..(dy + 1) * h];
-                for (dx, px) in dst_row.iter_mut().enumerate() {
-                    *px = src[dx * stride + sx];
-                }
-            }
-        }
-        _ => {
-            // 0 deg (with mirror_horizontal == true; identity fast-paths before here)
-            for row in 0..h {
-                let src_row = &src[row * stride..row * stride + w];
-                let dst_row = &mut dst[row * w..(row + 1) * w];
-                dst_row.copy_from_slice(src_row);
-                if mirror_horizontal {
-                    dst_row.reverse();
-                }
-            }
-        }
-    }
-}
-
-/// Copies and transforms a planar YUV420P [`VideoFrame`] into contiguous `YU12` layout in `dst`,
-/// applying `mirror_horizontal` before clockwise rotation (`0°`/`90°`/`180°`/`270°`) to match
-/// the desktop GPU preview 1:1. Returns the transformed `(out_width, out_height)`.
-pub fn copy_transformed_yuv420p(
-    frame: &VideoFrame,
-    width: u32,
-    height: u32,
-    transform: VideoTransform,
-    dst: &mut Vec<u8>,
-) -> (u32, u32) {
-    if transform.is_identity() {
-        copy_contiguous_yuv420p(frame, width, height, dst);
-        return (width, height);
-    }
-
-    let rot = transform.rotation_deg % 360;
-    let swapped = rot == 90 || rot == 270;
-    let (out_w_u32, out_h_u32) = if swapped {
-        (height, width)
-    } else {
-        (width, height)
-    };
-
-    let w = width as usize;
-    let h = height as usize;
-    let half_w = w / 2;
-    let half_h = h / 2;
-
-    let out_w = out_w_u32 as usize;
-    let out_h = out_h_u32 as usize;
-    let half_out_w = out_w / 2;
-    let half_out_h = out_h / 2;
-
-    let y_len = out_w * out_h;
-    let uv_len = half_out_w * half_out_h;
-    let total_bytes = y_len + 2 * uv_len;
-
-    dst.resize(total_bytes, 0);
-    if total_bytes == 0 {
-        return (out_w_u32, out_h_u32);
-    }
-
-    let (dst_y, dst_uv) = dst.split_at_mut(y_len);
-    let (dst_u, dst_v) = dst_uv.split_at_mut(uv_len);
-
-    transform_plane_bytes(
-        frame.data(0),
-        frame.stride(0),
-        w,
-        h,
-        transform.mirror_horizontal,
-        rot,
-        dst_y,
-    );
-    transform_plane_bytes(
-        frame.data(1),
-        frame.stride(1),
-        half_w,
-        half_h,
-        transform.mirror_horizontal,
-        rot,
-        dst_u,
-    );
-    transform_plane_bytes(
-        frame.data(2),
-        frame.stride(2),
-        half_w,
-        half_h,
-        transform.mirror_horizontal,
-        rot,
-        dst_v,
-    );
-
-    (out_w_u32, out_h_u32)
-}
-
-/// Copies plane data line-by-line to ensure contiguous YUV420P memory layout without alignment padding.
-pub fn extract_contiguous_yuv420p(frame: &VideoFrame, width: u32, height: u32) -> Vec<u8> {
-    let mut out = Vec::new();
-    copy_contiguous_yuv420p(frame, width, height, &mut out);
-    out
-}
-
-/// Copies RGBA data line-by-line into `dst` to ensure contiguous memory layout,
-/// reusing `dst`'s allocation across frames.
-pub fn copy_contiguous_rgba(frame: &VideoFrame, width: u32, height: u32, dst: &mut Vec<u8>) {
-    let w = width as usize;
-    let h = height as usize;
-    let bytes_per_line = w * 4;
-    let total_bytes = bytes_per_line * h;
-
-    dst.resize(total_bytes, 0);
-    if total_bytes == 0 {
-        return;
-    }
-
-    copy_plane_contiguous(frame.data(0), frame.stride(0), bytes_per_line, h, dst);
-}
-
-/// Copies RGBA data line-by-line to ensure contiguous memory layout.
-pub fn extract_contiguous_rgba(frame: &VideoFrame, width: u32, height: u32) -> Vec<u8> {
-    let mut out = Vec::new();
-    copy_contiguous_rgba(frame, width, height, &mut out);
-    out
 }
 
 /// Asynchronous handle used by the networking layer to push H.264 packets into the decoder worker.
@@ -2325,11 +2036,14 @@ mod tests {
 
     #[test]
     fn h264_decoder_with_options_clamps_threads_and_decodes_fast() {
-        for (thread_count, fast_decode) in [(0, true), (2, true), (16, false)] {
+        for (thread_count, fast_decode, prefer_hardware_decode) in
+            [(0, true, true), (2, true, false), (16, false, true)]
+        {
             let mut dec = H264Decoder::with_options(DecoderOptions {
                 enable_rgba: false,
                 thread_count,
                 fast_decode,
+                prefer_hardware_decode,
             })
             .expect("H264Decoder::with_options should init");
             dec.decode_config(0, SPS_PPS_64X64).unwrap();

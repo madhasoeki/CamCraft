@@ -2201,7 +2201,7 @@ class CamCraftStreamServiceTest {
                     onUpdateNotification = { notifications.add(it) },
                     onAfterConfigCheckBeforeWriteForTest = {
                         hookEntered.countDown()
-                        val recoveryThreadId = Thread.currentThread().id
+                        val recoveryThreadId = compatThreadId(Thread.currentThread())
                         val workerThreadRef = AtomicReference<Thread?>()
                         val future = workerExecutor.submit<Long> {
                             workerThreadRef.set(Thread.currentThread())
@@ -2231,7 +2231,7 @@ class CamCraftStreamServiceTest {
                                 commitFinished.count == 0L,
                             )
                             val workerThread = workerThreadRef.get()
-                            val info = workerThread?.let { threadBean.getThreadInfo(it.id, 12) }
+                            val info = workerThread?.let { threadBean.getThreadInfo(compatThreadId(it), 12) }
                             if (info != null &&
                                 info.threadState == Thread.State.BLOCKED &&
                                 info.lockOwnerId == recoveryThreadId &&
@@ -3712,4 +3712,7 @@ class CamCraftStreamServiceTest {
             ioExecutor.shutdownNow()
         }
     }
+
+    @Suppress("DEPRECATION")
+    private fun compatThreadId(thread: Thread): Long = thread.id
 }

@@ -14,11 +14,11 @@ import android.os.Looper
 import android.util.Log
 import android.util.Size
 import androidx.annotation.OptIn
-import androidx.camera.camera2.interop.Camera2CameraControl
-import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
-import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.camera2.interop.applyCamera2InteropAsync
+import androidx.camera.camera2.interop.camera2Interop
+import androidx.camera.camera2.interop.cameraId
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
@@ -1665,6 +1665,7 @@ class CameraStreamManager(
     }
 
     @SuppressLint("RestrictedApi") // Needed to request TEMPLATE_RECORD on Preview for Qualcomm/OEM 60fps sessions
+    @Suppress("DEPRECATION") // Preview.Builder.camera2Interop in CameraX 1.7 only exposes OutputConfiguration options; capture template & telemetry callback require Extender until SessionConfig migration.
     @OptIn(ExperimentalCamera2Interop::class)
     private fun applyVideoFpsInterop(
         builder: Preview.Builder,
@@ -1697,7 +1698,10 @@ class CameraStreamManager(
 
         if (streamUseCase != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             try {
-                extender.setStreamUseCase(streamUseCase)
+                val targetUseCase = streamUseCase
+                builder.camera2Interop {
+                    this.streamUseCase = targetUseCase
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed setting stream use case $streamUseCase: ${e.message}")
             }
@@ -2188,7 +2192,7 @@ class CameraStreamManager(
             .addCameraFilter { cameraInfos ->
                 val matched = cameraInfos.filter { info ->
                     try {
-                        Camera2CameraInfo.from(info).cameraId == targetId
+                        info.cameraId == targetId
                     } catch (_: Exception) {
                         false
                     }
@@ -2229,7 +2233,9 @@ class CameraStreamManager(
         val control = activeCamera?.cameraControl ?: return
         if (autofocus) {
             try {
-                Camera2CameraControl.from(control).clearCaptureRequestOptions()
+                control.applyCamera2InteropAsync {
+                    clearAllCaptureRequestOptions()
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed clearing Camera2 manual focus override: ${e.message}")
             }
@@ -2241,17 +2247,16 @@ class CameraStreamManager(
             control.cancelFocusAndMetering()
             val clampedDist = if (focusDistance.isFinite()) focusDistance.coerceAtLeast(0.0f) else 0.0f
             try {
-                val options = CaptureRequestOptions.Builder()
-                    .setCaptureRequestOption(
+                control.applyCamera2InteropAsync {
+                    setCaptureRequestOption(
                         CaptureRequest.CONTROL_AF_MODE,
                         CaptureRequest.CONTROL_AF_MODE_OFF,
                     )
-                    .setCaptureRequestOption(
+                    setCaptureRequestOption(
                         CaptureRequest.LENS_FOCUS_DISTANCE,
                         clampedDist,
                     )
-                    .build()
-                Camera2CameraControl.from(control).setCaptureRequestOptions(options)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed applying manual focus distance ($clampedDist): ${e.message}")
             }
