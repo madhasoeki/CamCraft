@@ -816,6 +816,37 @@ class CamCraftStreamServiceTest {
     }
 
     @Test
+    fun applyAudioStatePatchPreservesAndNormalizesCodecAndChannels() {
+        val base = defaultActiveCameraState()
+        assertEquals(1, base.audioChannels)
+        assertEquals("pcm_s16le", base.audioCodec)
+        assertEquals(96, base.audioBitrateKbps)
+
+        val toggleMuteOnly = CamCraftStreamService.applyAudioStatePatch(
+            current = base.copy(audioChannels = 2, audioCodec = "opus", audioBitrateKbps = 128),
+            enabled = true,
+            muted = true,
+        )
+        assertTrue(toggleMuteOnly.audioEnabled)
+        assertTrue(toggleMuteOnly.audioMuted)
+        assertEquals(2, toggleMuteOnly.audioChannels)
+        assertEquals("opus", toggleMuteOnly.audioCodec)
+        assertEquals(128, toggleMuteOnly.audioBitrateKbps)
+
+        val stereoOpus = CamCraftStreamService.applyAudioStatePatch(
+            current = base,
+            enabled = true,
+            muted = false,
+            channels = 99,
+            codec = "OPUS",
+            bitrateKbps = 512,
+        )
+        assertEquals(1, stereoOpus.audioChannels)
+        assertEquals("opus", stereoOpus.audioCodec)
+        assertEquals(256, stereoOpus.audioBitrateKbps)
+    }
+
+    @Test
     fun perSessionAudioCallbackIsolationDropsStaleSessionPacketsAfterReconnect() {
         val session1Handle = ClientSessionHandle(
             sessionId = 1L,

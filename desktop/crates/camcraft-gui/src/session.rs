@@ -186,6 +186,9 @@ pub enum GuiCommand {
     SetAudioState {
         enabled: bool,
         muted: bool,
+        channels: Option<u16>,
+        codec: Option<String>,
+        bitrate_kbps: Option<u32>,
     },
     CheckForUpdates {
         silent: bool,
@@ -788,7 +791,13 @@ async fn run_session_supervisor(
                             });
                         }
                     }
-                    GuiCommand::SetAudioState { enabled, muted } => {
+                    GuiCommand::SetAudioState {
+                        enabled,
+                        muted,
+                        channels,
+                        codec,
+                        bitrate_kbps,
+                    } => {
                         if let Some(ref conn) = active {
                             conn.audio_tx.set_state(enabled, muted);
                             if let Some(ref sender) = conn.sender {
@@ -797,7 +806,13 @@ async fn run_session_supervisor(
                                 let ctx_clone = ctx.clone();
                                 tokio::spawn(async move {
                                     if let Err(e) = sender
-                                        .send_cmd(ControlCmd::SetAudioState { enabled, muted })
+                                        .send_cmd(ControlCmd::SetAudioState {
+                                            enabled,
+                                            muted,
+                                            channels,
+                                            codec,
+                                            bitrate_kbps,
+                                        })
                                         .await
                                     {
                                         emit(

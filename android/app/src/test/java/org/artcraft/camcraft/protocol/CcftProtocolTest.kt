@@ -315,6 +315,9 @@ class CcftProtocolTest {
         assertTrue(active.autofocus)
         assertFalse(active.torchOn)
         assertTrue(active.audioEnabled)
+        assertEquals(1, active.audioChannels)
+        assertEquals("pcm_s16le", active.audioCodec)
+        assertEquals(96, active.audioBitrateKbps)
 
         val packet = CcftPacket.controlHello(42L, hello)
         assertEquals(PacketType.CONTROL_HELLO, packet.header.packetType)
@@ -367,6 +370,26 @@ class CcftProtocolTest {
         val audioRoundtrip = CcftJson.decodeFromString(ControlCmd.serializer(), audioJson)
         assertEquals(audioCmd, audioRoundtrip)
 
+        val stereoOpusCmd = ControlCmd.SetAudioState(
+            enabled = true,
+            muted = false,
+            channels = 2,
+            codec = "opus",
+            bitrateKbps = 128,
+        )
+        val stereoJson = CcftJson.encodeToString(ControlCmd.serializer(), stereoOpusCmd)
+        assertTrue(stereoJson.contains(""""channels":2"""))
+        assertTrue(stereoJson.contains(""""codec":"opus""""))
+        assertTrue(stereoJson.contains(""""bitrate_kbps":128"""))
+        val stereoRoundtrip = CcftJson.decodeFromString(ControlCmd.serializer(), stereoJson)
+        assertEquals(stereoOpusCmd, stereoRoundtrip)
+
+        val legacyAudioCmd = CcftJson.decodeFromString(
+            ControlCmd.serializer(),
+            """{"cmd":"SetAudioState","enabled":true,"muted":false}""",
+        )
+        assertEquals(audioCmd, legacyAudioCmd)
+
         // RequestKeyframe
         val keyframeCmd = ControlCmd.RequestKeyframe
         val kfJson = CcftJson.encodeToString(ControlCmd.serializer(), keyframeCmd)
@@ -418,10 +441,18 @@ class CcftProtocolTest {
             sampleRate = 48000,
             channels = 2,
             codec = "opus",
+            bitrateKbps = 96,
         )
 
         val json = CcftJson.encodeToString(AudioConfigPayload.serializer(), payload)
+        assertTrue(json.contains(""""bitrate_kbps":96"""))
         val decoded = CcftJson.decodeFromString(AudioConfigPayload.serializer(), json)
         assertEquals(payload, decoded)
+
+        val legacyJson = """{"sample_rate":48000,"channels":1,"codec":"pcm_s16le"}"""
+        val legacyDecoded = CcftJson.decodeFromString(AudioConfigPayload.serializer(), legacyJson)
+        assertEquals(1, legacyDecoded.channels)
+        assertEquals("pcm_s16le", legacyDecoded.codec)
+        assertNull(legacyDecoded.bitrateKbps)
     }
 }

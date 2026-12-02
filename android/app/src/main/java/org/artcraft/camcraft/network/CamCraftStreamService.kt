@@ -139,6 +139,9 @@ fun defaultActiveCameraState(): ActiveCameraState = ActiveCameraState(
     rotationDeg = 0,
     audioEnabled = true,
     audioMuted = false,
+    audioChannels = AudioStreamEngine.CHANNEL_COUNT_MONO,
+    audioCodec = AudioStreamEngine.CODEC_PCM_S16LE,
+    audioBitrateKbps = AudioStreamEngine.DEFAULT_OPUS_BITRATE_KBPS,
 )
 
 /**
@@ -1155,11 +1158,21 @@ class CamCraftStreamService : Service() {
                     }
 
                     // 4. Start AudioStreamEngine initially muted off orderLock, then apply committed mute under orderLock
-                    val shouldStartAudio = controlCoordinator.runIfSessionActive(sessionHandle) { state, _, _ ->
-                        state.audioEnabled && !isStopping.get()
-                    } ?: false
-                    if (shouldStartAudio) {
-                        val audioStarted = sessionAudioEngine.start(initiallyMuted = true)
+                    val audioStartupConfig = controlCoordinator.runIfSessionActive(sessionHandle) { state, _, _ ->
+                        if (state.audioEnabled && !isStopping.get()) {
+                            Triple(state.audioChannels, state.audioCodec, state.audioBitrateKbps)
+                        } else {
+                            null
+                        }
+                    }
+                    if (audioStartupConfig != null) {
+                        val (reqChannels, reqCodec, reqBitrate) = audioStartupConfig
+                        val audioStarted = sessionAudioEngine.start(
+                            initiallyMuted = true,
+                            requestedChannels = reqChannels,
+                            requestedCodec = reqCodec,
+                            requestedBitrateKbps = reqBitrate,
+                        )
                         if (audioStarted) {
                             val keepAudioRunning = controlCoordinator.runIfSessionActive(sessionHandle) { state, _, _ ->
                                 if (state.audioEnabled && !isStopping.get()) {
@@ -1172,6 +1185,27 @@ class CamCraftStreamService : Service() {
                             } ?: false
                             if (!keepAudioRunning) {
                                 sessionAudioEngine.stop()
+                            } else if (
+                                sessionAudioEngine.activeChannels != reqChannels ||
+                                sessionAudioEngine.activeCodec != reqCodec ||
+                                sessionAudioEngine.activeBitrateKbps != reqBitrate
+                            ) {
+                                controlCoordinator.updateIfSessionOwned(
+                                    expectedSessionId = sessionHandle.sessionId,
+                                    advanceCameraConfigOnGeometryChange = false,
+                                    ackBuilder = { next ->
+                                        if (!isStopping.get()) ControlAck.success(next) else null
+                                    },
+                                ) { cur ->
+                                    applyAudioStatePatch(
+                                        current = cur,
+                                        enabled = cur.audioEnabled,
+                                        muted = cur.audioMuted,
+                                        channels = sessionAudioEngine.activeChannels,
+                                        codec = sessionAudioEngine.activeCodec,
+                                        bitrateKbps = sessionAudioEngine.activeBitrateKbps,
+                                    )
+                                }
                             }
                         } else {
                             Log.w(TAG, "AudioStreamEngine failed to start (check RECORD_AUDIO permission)")
@@ -1420,6 +1454,19 @@ class CamCraftStreamService : Service() {
                     } ?: return true
                 }
                 is ControlCmd.SetAudioState -> {
+                    val curState = controlCoordinator.runIfSessionActive(sessionHandle) { state, _, _ ->
+                        state
+                    } ?: return true
+                    val targetChannels = AudioStreamEngine.normalizeChannels(
+                        cmd.channels ?: curState.audioChannels,
+                    )
+                    val targetCodec = AudioStreamEngine.normalizeCodec(
+                        cmd.codec ?: curState.audioCodec,
+                    )
+                    val targetBitrate = AudioStreamEngine.normalizeBitrateKbps(
+                        cmd.bitrateKbps ?: curState.audioBitrateKbps,
+                    )
+
                     if (cmd.enabled) {
                         val capturedSessionId = sessionHandle.sessionId
                         val engine = sessionHandle.audioEngine ?: AudioStreamEngine(
@@ -1427,7 +1474,21 @@ class CamCraftStreamService : Service() {
                         ) { packetType, ptsUs, payload, length ->
                             handleAudioPacketFromEngine(capturedSessionId, packetType, ptsUs, payload, length)
                         }
-                        val engineActive = engine.isActive || engine.start(initiallyMuted = true)
+                        val formatChanged = engine.isActive && (
+                            engine.activeChannels != targetChannels ||
+                                engine.activeCodec != targetCodec ||
+                                (targetCodec == AudioStreamEngine.CODEC_OPUS &&
+                                    engine.activeBitrateKbps != targetBitrate)
+                            )
+                        if (formatChanged) {
+                            engine.stop()
+                        }
+                        val engineActive = engine.isActive || engine.start(
+                            initiallyMuted = true,
+                            requestedChannels = targetChannels,
+                            requestedCodec = targetCodec,
+                            requestedBitrateKbps = targetBitrate,
+                        )
                         if (!engineActive) {
                             controlCoordinator.updateIfSessionOwned(
                                 expectedSessionId = sessionHandle.sessionId,
@@ -1443,11 +1504,21 @@ class CamCraftStreamService : Service() {
                                     sessionHandle.audioEngine?.setMuted(next.audioMuted)
                                 },
                                 mutate = { cur ->
-                                    applyAudioStatePatch(cur, enabled = false, muted = cmd.muted)
+                                    applyAudioStatePatch(
+                                        current = cur,
+                                        enabled = false,
+                                        muted = cmd.muted,
+                                        channels = targetChannels,
+                                        codec = targetCodec,
+                                        bitrateKbps = targetBitrate,
+                                    )
                                 },
                             )
                             return true
                         }
+                        val actualChannels = engine.activeChannels
+                        val actualCodec = engine.activeCodec
+                        val actualBitrate = engine.activeBitrateKbps
                         val updatedAudio = controlCoordinator.updateIfSessionOwned(
                             expectedSessionId = sessionHandle.sessionId,
                             advanceCameraConfigOnGeometryChange = false,
@@ -1458,7 +1529,14 @@ class CamCraftStreamService : Service() {
                                 }
                             },
                         ) { cur ->
-                            applyAudioStatePatch(cur, enabled = true, muted = cmd.muted)
+                            applyAudioStatePatch(
+                                current = cur,
+                                enabled = true,
+                                muted = cmd.muted,
+                                channels = actualChannels,
+                                codec = actualCodec,
+                                bitrateKbps = actualBitrate,
+                            )
                         }
                         if (updatedAudio == null || isStopping.get() || activeSession !== sessionHandle) {
                             engine.stop()
@@ -1472,7 +1550,14 @@ class CamCraftStreamService : Service() {
                                 sessionHandle.audioEngine?.setMuted(next.audioMuted)
                             },
                         ) { cur ->
-                            applyAudioStatePatch(cur, enabled = false, muted = cmd.muted)
+                            applyAudioStatePatch(
+                                current = cur,
+                                enabled = false,
+                                muted = cmd.muted,
+                                channels = targetChannels,
+                                codec = targetCodec,
+                                bitrateKbps = targetBitrate,
+                            )
                         }
                     }
                 }
@@ -2600,9 +2685,16 @@ class CamCraftStreamService : Service() {
             current: ActiveCameraState,
             enabled: Boolean,
             muted: Boolean,
+            channels: Int? = null,
+            codec: String? = null,
+            bitrateKbps: Int? = null,
         ): ActiveCameraState = current.copy(
             audioEnabled = enabled,
             audioMuted = muted,
+            audioChannels = channels?.let(AudioStreamEngine::normalizeChannels) ?: current.audioChannels,
+            audioCodec = codec?.let(AudioStreamEngine::normalizeCodec) ?: current.audioCodec,
+            audioBitrateKbps = bitrateKbps?.let(AudioStreamEngine::normalizeBitrateKbps)
+                ?: current.audioBitrateKbps,
         )
 
         internal fun isCameraGeometryChanged(

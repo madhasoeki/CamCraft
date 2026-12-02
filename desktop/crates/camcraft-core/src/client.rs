@@ -1075,6 +1075,9 @@ mod tests {
                     rotation_deg: 0,
                     audio_enabled: true,
                     audio_muted: false,
+                    audio_channels: 1,
+                    audio_codec: "pcm_s16le".to_owned(),
+                    audio_bitrate_kbps: 96,
                 },
             };
 

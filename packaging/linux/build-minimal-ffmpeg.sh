@@ -35,6 +35,7 @@ pushd "${SRC_DIR}" >/dev/null
     --enable-avformat \
     --enable-swscale \
     --enable-decoder=h264 \
+    --enable-decoder=opus \
     --enable-parser=h264
 
 make -j"$(nproc)"

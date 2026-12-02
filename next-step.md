@@ -69,16 +69,15 @@ Fokus tahap ini adalah menutup seluruh bug race condition, integritas framing, d
 
 Menutup GitHub Issue **`#28` (`[Feature]: Stereo audio`)** dan melengkapi **PLAN Tahap 7 / PRD FR-06**:
 
-1. **Perluasan Wire Protocol (`docs/PROTOCOL.md`, `camcraft-protocol`, `ControlModels.kt`):**
-   - Tambahkan field opsi `channels` (`1` = Mono, `2` = Stereo), `codec` (`"pcm_s16le"` / `"opus"`), dan `bitrate_kbps` pada `SetAudioState` / `ActiveStreamState` (serta tetap kompatibel mundur lewat `#[serde(default)]` dan default Kotlin).
-2. **Android Sender (`AudioStreamEngine.kt`):**
-   - Dukung `AudioFormat.CHANNEL_IN_STEREO` (48 kHz, 16-bit interleaved PCM, 3.840 byte per frame 20 ms) dengan fallback otomatis ke `CHANNEL_IN_MONO` bila perangkat hanya mendukung mono atau terjadi kegagalan inisialisasi `AudioRecord`.
-   - Tambahkan opsi enkoder **Opus** (via `MediaCodec` `MediaFormat.MIMETYPE_AUDIO_OPUS` pada API 29+ atau binding ringan) untuk menekan bandwidth Wi-Fi sambil menjaga mode `pcm_s16le` untuk latensi USB minimum.
-3. **Desktop Virtual Mic (`desktop/crates/camcraft-core/src/vmic.rs` & decoder audio):**
-   - Catatan audit: `validate_pcm_format` dan argumen `pacat`/`pw-cat` di `vmic.rs` sudah mendukung `1..=2` channel (`MONO` / `Stereo`), namun `ensure_virtual_mic_nodes` masih men-hardcode `channels=1` dan `channel_map=mono` saat membuat `camcraft_sink` dan `camcraft_virtual_mic`.
-   - Ubah `ensure_virtual_mic_nodes` agar dinamis membuat/me-reconfigure node PipeWire stereo (`channels=2 channel_map=front-left,front-right` / `stereo`) saat stream stereo aktif.
-   - Tambahkan dekoder Opus di `camcraft-core` agar paket `AUDIO_FRAME` berformat `"opus"` bisa di-decode menjadi PCM S16LE sebelum masuk ke `vmic`.
-   - Perbarui `compute_pcm_s16le_level` & UI tab `Audio` di `camcraft-gui/src/panels.rs` untuk kontrol **Mono / Stereo**, **Codec (`PCM` / `Opus`)**, dan tampilan meter VU (L/R atau gabungan).
+- [x] 1. **Perluasan Wire Protocol (`docs/PROTOCOL.md`, `camcraft-protocol`, `ControlModels.kt`):**
+   - Menambahkan `audio_channels`, `audio_codec`, dan `audio_bitrate_kbps` di `ActiveCameraState`, serta opsi `channels`, `codec`, dan `bitrate_kbps` pada `ControlCmd::SetAudioState` dan `bitrate_kbps` pada `AudioConfigPayload` (kompatibel mundur via `#[serde(default)]` dan default Kotlin, beserta unit test lintas-bahasa).
+- [x] 2. **Android Sender (`AudioStreamEngine.kt`, `CamCraftStreamService.kt`):**
+   - Mendukung `AudioFormat.CHANNEL_IN_STEREO` (48 kHz, 3.840 byte/20 ms) dan fallback otomatis ke `CHANNEL_IN_MONO` bila perangkat tidak mendukung.
+   - Menambahkan enkoder `MediaCodec` (`MediaFormat.MIMETYPE_AUDIO_OPUS`) dengan pilihan bitrate 32–256 kbps serta fallback otomatis ke `pcm_s16le` bila enkoder tidak tersedia.
+- [x] 3. **Desktop Virtual Mic, Decoder Opus & GUI (`vmic.rs`, `build-minimal-ffmpeg.sh`, `camcraft-gui`):**
+   - Menambahkan `ensure_virtual_mic_with_channels` (re-create node PipeWire `channels=2 channel_map=front-left,front-right` saat beralih ke stereo) dan `--channel-map` di `pacat`.
+   - Menambahkan `OpusAudioDecoder` berbasis decoder Opus bawaan FFmpeg (`libavcodec` `--enable-decoder=opus`, tanpa library pihak ketiga baru) + dekode real-time di `run_audio_worker_loop`.
+   - Menambahkan kontrol **Mono / Stereo**, **Codec (`PCM` / `Opus`)**, dan **Opus Bitrate (`64k`/`96k`/`128k`/`192k`)** di tab `Audio` `camcraft-gui/src/panels.rs`. *(Pengujian dengar fisik di device Android + Fedora dapat dilakukan pada mesin target.)*
 
 ---
 

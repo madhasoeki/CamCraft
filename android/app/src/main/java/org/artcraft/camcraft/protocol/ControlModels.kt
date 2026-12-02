@@ -100,6 +100,12 @@ data class ActiveCameraState(
     val audioEnabled: Boolean,
     @SerialName("audio_muted")
     val audioMuted: Boolean,
+    @SerialName("audio_channels")
+    val audioChannels: Int = 1,
+    @SerialName("audio_codec")
+    val audioCodec: String = "pcm_s16le",
+    @SerialName("audio_bitrate_kbps")
+    val audioBitrateKbps: Int = 96,
 )
 
 /**
@@ -160,13 +166,17 @@ sealed interface ControlCmd {
     ) : ControlCmd
 
     /**
-     * Configures audio streaming state.
+     * Configures audio streaming state and optional codec/channel parameters.
      */
     @Serializable
     @SerialName("SetAudioState")
     data class SetAudioState(
         val enabled: Boolean,
         val muted: Boolean,
+        val channels: Int? = null,
+        val codec: String? = null,
+        @SerialName("bitrate_kbps")
+        val bitrateKbps: Int? = null,
     ) : ControlCmd
 
     /**
@@ -205,4 +215,6 @@ data class AudioConfigPayload(
     val sampleRate: Int,
     val channels: Int,
     val codec: String,
+    @SerialName("bitrate_kbps")
+    val bitrateKbps: Int? = null,
 )

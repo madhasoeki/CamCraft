@@ -434,10 +434,7 @@ async fn run_connect(args: ConnectArgs) -> Result<()> {
                             let enabled = !args.no_vmic;
                             tokio::spawn(async move {
                                 if let Err(e) = s
-                                    .send_cmd(ControlCmd::SetAudioState {
-                                        enabled,
-                                        muted: true,
-                                    })
+                                    .send_cmd(ControlCmd::set_audio_state(enabled, true))
                                     .await
                                 {
                                     warn!(error = %e, "Failed to send initial mute state command");

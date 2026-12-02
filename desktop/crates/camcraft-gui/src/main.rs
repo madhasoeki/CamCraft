@@ -139,6 +139,9 @@ pub(crate) struct CamCraftApp {
     // Audio forwarding & virtual microphone state
     pub(crate) audio_enabled: bool,
     pub(crate) audio_muted: bool,
+    pub(crate) audio_channels: u16,
+    pub(crate) audio_codec: String,
+    pub(crate) audio_bitrate_kbps: u32,
     pub(crate) vmic_active: bool,
     pub(crate) vmic_name: String,
     pub(crate) vmic_error: Option<String>,
@@ -209,6 +212,9 @@ impl CamCraftApp {
             rotation_deg: 0,
             audio_enabled: true,
             audio_muted: false,
+            audio_channels: 1,
+            audio_codec: "pcm_s16le".to_owned(),
+            audio_bitrate_kbps: 96,
             vmic_active: false,
             vmic_name: DEFAULT_SOURCE_DESCRIPTION.to_owned(),
             vmic_error: None,
@@ -272,6 +278,9 @@ impl CamCraftApp {
                         } else if !ack.ok {
                             self.audio_enabled = state.audio_enabled;
                             self.audio_muted = state.audio_muted;
+                            self.audio_channels = state.audio_channels;
+                            self.audio_codec = state.audio_codec;
+                            self.audio_bitrate_kbps = state.audio_bitrate_kbps;
                         }
                     } else if ack.ok {
                         self.applied_stream = Some(self.current_stream_preset());
@@ -495,6 +504,9 @@ impl CamCraftApp {
         self.rotation_deg = state.rotation_deg;
         self.audio_enabled = state.audio_enabled;
         self.audio_muted = state.audio_muted;
+        self.audio_channels = state.audio_channels;
+        self.audio_codec = state.audio_codec.clone();
+        self.audio_bitrate_kbps = state.audio_bitrate_kbps;
     }
 
     pub(crate) fn current_stream_preset(&self) -> StreamPresetSnapshot {
@@ -632,6 +644,9 @@ impl CamCraftApp {
         self.session.send(GuiCommand::SetAudioState {
             enabled: self.audio_enabled,
             muted: self.audio_muted,
+            channels: Some(self.audio_channels),
+            codec: Some(self.audio_codec.clone()),
+            bitrate_kbps: Some(self.audio_bitrate_kbps),
         });
     }
 

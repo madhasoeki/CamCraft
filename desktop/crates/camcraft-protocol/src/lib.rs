@@ -616,6 +616,18 @@ pub struct CameraInfo {
     pub has_flash: bool,
 }
 
+const fn default_audio_channels() -> u16 {
+    1
+}
+
+fn default_audio_codec() -> String {
+    "pcm_s16le".to_owned()
+}
+
+const fn default_audio_bitrate_kbps() -> u32 {
+    96
+}
+
 /// Real-time operational state of the streaming camera and microphone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActiveCameraState {
@@ -632,6 +644,12 @@ pub struct ActiveCameraState {
     pub rotation_deg: i32,
     pub audio_enabled: bool,
     pub audio_muted: bool,
+    #[serde(default = "default_audio_channels")]
+    pub audio_channels: u16,
+    #[serde(default = "default_audio_codec")]
+    pub audio_codec: String,
+    #[serde(default = "default_audio_bitrate_kbps")]
+    pub audio_bitrate_kbps: u32,
 }
 
 /// Initial handshake sent from Android to desktop upon connection (`0x10`).
@@ -670,8 +688,17 @@ pub enum ControlCmd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rotation_deg: Option<i32>,
     },
-    /// Configures audio streaming state.
-    SetAudioState { enabled: bool, muted: bool },
+    /// Configures audio streaming state and optional codec/channel parameters.
+    SetAudioState {
+        enabled: bool,
+        muted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channels: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        codec: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bitrate_kbps: Option<u32>,
+    },
     /// Requests an immediate IDR sync keyframe from the encoder.
     RequestKeyframe,
 }
@@ -701,7 +728,31 @@ impl ControlCmd {
     /// Creates a [`ControlCmd::SetAudioState`] command.
     #[must_use]
     pub fn set_audio_state(enabled: bool, muted: bool) -> Self {
-        Self::SetAudioState { enabled, muted }
+        Self::SetAudioState {
+            enabled,
+            muted,
+            channels: None,
+            codec: None,
+            bitrate_kbps: None,
+        }
+    }
+
+    /// Creates a [`ControlCmd::SetAudioState`] command with explicit channel, codec, and bitrate options.
+    #[must_use]
+    pub fn set_audio_config(
+        enabled: bool,
+        muted: bool,
+        channels: Option<u16>,
+        codec: Option<String>,
+        bitrate_kbps: Option<u32>,
+    ) -> Self {
+        Self::SetAudioState {
+            enabled,
+            muted,
+            channels,
+            codec,
+            bitrate_kbps,
+        }
     }
 
     /// Creates a [`ControlCmd::RequestKeyframe`] command.
@@ -749,6 +800,8 @@ pub struct AudioConfigPayload {
     pub sample_rate: u32,
     pub channels: u16,
     pub codec: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate_kbps: Option<u32>,
 }
 
 #[cfg(test)]
@@ -1046,6 +1099,9 @@ mod tests {
         assert!(hello.active_state.autofocus);
         assert!(!hello.active_state.torch_on);
         assert!(hello.active_state.audio_enabled);
+        assert_eq!(hello.active_state.audio_channels, 1);
+        assert_eq!(hello.active_state.audio_codec, "pcm_s16le");
+        assert_eq!(hello.active_state.audio_bitrate_kbps, 96);
 
         let packet =
             Packet::control_hello(42, &hello).expect("packet creation from hello must succeed");
@@ -1098,6 +1154,15 @@ mod tests {
         let audio_roundtrip: ControlCmd = serde_json::from_str(&audio_json).unwrap();
         assert_eq!(audio_cmd, audio_roundtrip);
 
+        let stereo_opus_cmd =
+            ControlCmd::set_audio_config(true, false, Some(2), Some("opus".to_owned()), Some(128));
+        let stereo_json = serde_json::to_string(&stereo_opus_cmd).unwrap();
+        assert!(stereo_json.contains(r#""channels":2"#));
+        assert!(stereo_json.contains(r#""codec":"opus""#));
+        assert!(stereo_json.contains(r#""bitrate_kbps":128"#));
+        let stereo_roundtrip: ControlCmd = serde_json::from_str(&stereo_json).unwrap();
+        assert_eq!(stereo_opus_cmd, stereo_roundtrip);
+
         let keyframe_cmd = ControlCmd::request_keyframe();
         let kf_json = serde_json::to_string(&keyframe_cmd).unwrap();
         assert_eq!(kf_json, r#"{"cmd":"RequestKeyframe"}"#);
@@ -1135,6 +1200,42 @@ mod tests {
         let active = ack.active_state.as_ref().unwrap();
         assert_eq!(active.camera_id, "0");
         assert_eq!(active.bitrate_kbps, 15000);
+        assert_eq!(active.audio_channels, 1);
+        assert_eq!(active.audio_codec, "pcm_s16le");
+        assert_eq!(active.audio_bitrate_kbps, 96);
+
+        let stereo_ack_json = r#"{
+          "ok": true,
+          "error": null,
+          "active_state": {
+            "camera_id": "0",
+            "width": 1920,
+            "height": 1080,
+            "fps": 60,
+            "bitrate_kbps": 15000,
+            "zoom_ratio": 1.0,
+            "exposure_ev": 0.0,
+            "autofocus": true,
+            "torch_on": false,
+            "mirror_horizontal": false,
+            "rotation_deg": 0,
+            "audio_enabled": true,
+            "audio_muted": false,
+            "audio_channels": 2,
+            "audio_codec": "opus",
+            "audio_bitrate_kbps": 128
+          }
+        }"#;
+        let stereo_ack: ControlAck = serde_json::from_str(stereo_ack_json).unwrap();
+        let stereo_active = stereo_ack.active_state.as_ref().unwrap();
+        assert_eq!(stereo_active.audio_channels, 2);
+        assert_eq!(stereo_active.audio_codec, "opus");
+        assert_eq!(stereo_active.audio_bitrate_kbps, 128);
+
+        let legacy_set_audio: ControlCmd =
+            serde_json::from_str(r#"{"cmd":"SetAudioState","enabled":true,"muted":false}"#)
+                .unwrap();
+        assert_eq!(legacy_set_audio, ControlCmd::set_audio_state(true, false));
 
         let failure_ack = ControlAck::failure("Camera device busy");
         assert!(!failure_ack.ok);
@@ -1148,11 +1249,18 @@ mod tests {
             sample_rate: 48000,
             channels: 2,
             codec: "opus".to_owned(),
+            bitrate_kbps: Some(96),
         };
 
         let json = serde_json::to_string(&payload).unwrap();
+        assert!(json.contains(r#""bitrate_kbps":96"#));
         let decoded: AudioConfigPayload = serde_json::from_str(&json).unwrap();
         assert_eq!(payload, decoded);
+
+        let legacy_json = r#"{"sample_rate":48000,"channels":1,"codec":"pcm_s16le"}"#;
+        let legacy: AudioConfigPayload = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.bitrate_kbps, None);
+        assert_eq!(legacy.channels, 1);
     }
 
     #[test]
@@ -1161,6 +1269,7 @@ mod tests {
             sample_rate: 48_000,
             channels: 1,
             codec: "pcm_s16le".to_owned(),
+            bitrate_kbps: None,
         };
         let cfg_pkt = Packet::audio_config(12_345, &config).expect("encode AUDIO_CONFIG");
         assert_eq!(cfg_pkt.header.packet_type, PacketType::AudioConfig);

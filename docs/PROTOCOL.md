@@ -14,9 +14,9 @@
 
 ---
 
-## 2. Format Header Biner (`CCFT` Frame Header — 18 Bytes Fixed)
+## 2. Format Header Biner (`CCFT` Frame Header — 20 Bytes Fixed)
 
-Setiap paket yang dikirim dari Android ke Desktop maupun dari Desktop ke Android **WAJIB** diawali dengan header berukuran tepat **18 byte** berikut:
+Setiap paket yang dikirim dari Android ke Desktop maupun dari Desktop ke Android **WAJIB** diawali dengan header berukuran tepat **20 byte** berikut:
 
 ```text
  0                   1                   2                   3
@@ -55,7 +55,7 @@ Agar selaras dengan batas *alignment* 4-byte, ukuran header ditetapkan tepat **2
 | :--- | :--- | :--- | :--- | :--- |
 | `0x01` | `VIDEO_CONFIG` | Android -> PC | Raw H.264 Annex-B (`SPS` + `PPS`) | Dikirim di awal sesi dan setiap kali resolusi/kamera berubah. Berisi *Codec Specific Data* (`csd-0` dan `csd-1` yang digabung dalam format Annex-B dengan *start code* `00 00 00 01`). |
 | `0x02` | `VIDEO_FRAME` | Android -> PC | Raw H.264 Annex-B NAL Unit |Satu frame video terkompresi. Jika frame tersebut adalah *IDR Keyframe*, bit `0x0001` pada `flags` wajib diset (`flags = 0x0001`). |
-| `0x03` | `AUDIO_CONFIG` | Android -> PC | UTF-8 JSON | Konfigurasi stream audio (sample rate, channel count, codec `"opus"` atau `"pcm_s16le"`). |
+| `0x03` | `AUDIO_CONFIG` | Android -> PC | UTF-8 JSON | Konfigurasi stream audio: `sample_rate` (default `48000`), `channels` (`1` = Mono, `2` = Stereo), `codec` (`"pcm_s16le"` atau `"opus"`), dan opsional `bitrate_kbps` (`64`/`96`/`128`/`192`, hanya untuk Opus). |
 | `0x04` | `AUDIO_FRAME` | Android -> PC | Raw Opus Packet / PCM S16LE | Satu paket audio (default: durasi 20 ms @ 48.000 Hz). |
 | `0x10` | `CONTROL_HELLO` | Dua Arah | UTF-8 JSON | Dikirim saat koneksi TCP pertama kali terbentuk untuk bertukar kemampuan perangkat (`DeviceCapabilities`). |
 | `0x11` | `CONTROL_CMD` | PC -> Android (atau sebaliknya) | UTF-8 JSON | Perintah kontrol kamera secara real-time (ganti lensa, resolusi, FPS, zoom, EV, torch, mute). |
@@ -128,7 +128,10 @@ Semua payload untuk paket `0x10` (`CONTROL_HELLO`), `0x11` (`CONTROL_CMD`), dan 
     "mirror_horizontal": false,
     "rotation_deg": 0,
     "audio_enabled": true,
-    "audio_muted": false
+    "audio_muted": false,
+    "audio_channels": 1,
+    "audio_codec": "pcm_s16le",
+    "audio_bitrate_kbps": 96
   }
 }
 ```
@@ -162,11 +165,15 @@ Daftar lengkap varian `"cmd"` yang wajib didukung:
    }
    ```
 3. **`SetAudioState`**:
+   *(Field `channels`, `codec`, dan `bitrate_kbps` bersifat opsional agar kompatibel mundur)*:
    ```json
    {
      "cmd": "SetAudioState",
      "enabled": true,
-     "muted": false
+     "muted": false,
+     "channels": 2,
+     "codec": "opus",
+     "bitrate_kbps": 96
    }
    ```
 4. **`RequestKeyframe`**:
@@ -195,7 +202,10 @@ Daftar lengkap varian `"cmd"` yang wajib didukung:
     "mirror_horizontal": false,
     "rotation_deg": 0,
     "audio_enabled": true,
-    "audio_muted": false
+    "audio_muted": false,
+    "audio_channels": 1,
+    "audio_codec": "pcm_s16le",
+    "audio_bitrate_kbps": 96
   }
 }
 ```

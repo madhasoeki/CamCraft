@@ -20,6 +20,9 @@ use std::time::Duration;
 use bytes::Bytes;
 use camcraft_protocol::AudioConfigPayload;
 use crossbeam_channel::{Receiver, RecvTimeoutError, SendTimeoutError, Sender, TrySendError};
+use ffmpeg_next::util::error::EAGAIN;
+use ffmpeg_next::util::format::sample::{Sample, Type as SampleType};
+use ffmpeg_next::util::frame::audio::Audio as AudioFrame;
 use thiserror::Error;
 use tracing::{debug, info, warn};
 
@@ -82,8 +85,11 @@ pub enum VmicError {
         stderr: String,
     },
 
-    #[error("unsupported audio codec '{0}' (expected 'pcm_s16le')")]
+    #[error("unsupported audio codec '{0}' (expected 'pcm_s16le' or 'opus')")]
     UnsupportedCodec(String),
+
+    #[error("audio decoder error: {0}")]
+    DecoderError(String),
 
     #[error("invalid PCM audio format ({sample_rate} Hz, {channels} ch): {details}")]
     InvalidFormat {
@@ -164,6 +170,40 @@ pub fn has_pactl_entry(output: &str, name: &str) -> bool {
     parse_pactl_short_names(output)
         .iter()
         .any(|entry| entry == name)
+}
+
+/// Extracts the channel count (e.g. `1` or `2`) for `name` from `pactl list short <kind>` output.
+#[must_use]
+pub fn pactl_entry_channels(output: &str, name: &str) -> Option<u16> {
+    for line in output.lines() {
+        let mut cols = line.split_whitespace();
+        let _index = cols.next()?;
+        let entry_name = cols.next()?;
+        if entry_name == name {
+            for token in cols {
+                if let Some(prefix) = token.strip_suffix("ch")
+                    && let Ok(ch) = prefix.parse::<u16>()
+                {
+                    return Some(ch);
+                }
+            }
+            return None;
+        }
+    }
+    None
+}
+
+/// Returns module IDs from `pactl list short modules` whose argument line contains `needle`.
+#[must_use]
+pub fn find_pactl_module_ids(modules_output: &str, needle: &str) -> Vec<u32> {
+    modules_output
+        .lines()
+        .filter(|line| line.contains(needle))
+        .filter_map(|line| {
+            let id_str = line.split_whitespace().next()?;
+            id_str.parse::<u32>().ok()
+        })
+        .collect()
 }
 
 /// Computes RMS/peak dBFS and normalized meter levels from little-endian 16-bit PCM samples.
@@ -252,20 +292,59 @@ fn load_pactl_module(
     Ok(stdout.trim().parse::<u32>().ok())
 }
 
+fn unload_pactl_modules_matching(needle: &str) {
+    let Ok(modules_out) = run_pactl(&["list", "short", "modules"]) else {
+        return;
+    };
+    for id in find_pactl_module_ids(&modules_out, needle) {
+        let id_str = id.to_string();
+        if let Err(err) = run_pactl(&["unload-module", &id_str]) {
+            debug!(module_id = id, error = %err, "Failed unloading old CamCraft audio module");
+        }
+    }
+}
+
 /// Checks the current PipeWire/PulseAudio user session and creates the
-/// `"CamCraft Virtual Mic"` source (and backing `camcraft_sink`) if missing.
+/// `"CamCraft Virtual Mic"` source (and backing `camcraft_sink`) with Mono layout if missing.
 pub fn ensure_virtual_mic() -> Result<VirtualMicInfo, VmicError> {
-    let sinks_out = run_pactl(&["list", "short", "sinks"])?;
+    ensure_virtual_mic_with_channels(DEFAULT_CHANNELS)
+}
+
+/// Checks the current PipeWire/PulseAudio user session and ensures `"CamCraft Virtual Mic"`
+/// and `camcraft_sink` are provisioned with the requested channel count (`1` = Mono, `2` = Stereo).
+pub fn ensure_virtual_mic_with_channels(channels: u16) -> Result<VirtualMicInfo, VmicError> {
+    validate_pcm_format(DEFAULT_SAMPLE_RATE, channels)?;
+    let ch_arg = format!("channels={channels}");
+    let map_arg = if channels == 2 {
+        "channel_map=front-left,front-right"
+    } else {
+        "channel_map=mono"
+    };
+
+    let mut sinks_out = run_pactl(&["list", "short", "sinks"])?;
+    if has_pactl_entry(&sinks_out, DEFAULT_SINK_NAME)
+        && pactl_entry_channels(&sinks_out, DEFAULT_SINK_NAME).is_some_and(|ch| ch != channels)
+    {
+        info!(
+            sink = DEFAULT_SINK_NAME,
+            target_channels = channels,
+            "Recreating PipeWire audio sink for updated channel layout"
+        );
+        unload_pactl_modules_matching(&format!("master={DEFAULT_SINK_NAME}.monitor"));
+        unload_pactl_modules_matching(&format!("sink_name={DEFAULT_SINK_NAME}"));
+        sinks_out = run_pactl(&["list", "short", "sinks"])?;
+    }
+
     let created_sink_module = if has_pactl_entry(&sinks_out, DEFAULT_SINK_NAME) {
         debug!(
             sink = DEFAULT_SINK_NAME,
-            "Found existing CamCraft audio sink"
+            channels, "Found existing CamCraft audio sink"
         );
         None
     } else {
         info!(
             sink = DEFAULT_SINK_NAME,
-            "Creating PipeWire null sink for CamCraft"
+            channels, "Creating PipeWire null sink for CamCraft"
         );
         let sink_desc_quoted =
             format!(r#"sink_properties=device.description="{DEFAULT_SINK_DESCRIPTION}""#);
@@ -275,28 +354,42 @@ pub fn ensure_virtual_mic() -> Result<VirtualMicInfo, VmicError> {
             "module-null-sink",
             "sink_name=camcraft_sink",
             "rate=48000",
-            "channels=1",
-            "channel_map=mono",
+            &ch_arg,
+            map_arg,
             &sink_desc_quoted,
         ];
         let fallback = [
             "load-module",
             "module-null-sink",
             "sink_name=camcraft_sink",
+            &ch_arg,
+            map_arg,
             sink_desc_underscored,
         ];
         load_pactl_module(&primary, &fallback)?
     };
 
-    let sources_out = run_pactl(&["list", "short", "sources"])?;
+    let mut sources_out = run_pactl(&["list", "short", "sources"])?;
+    if has_pactl_entry(&sources_out, DEFAULT_SOURCE_NAME)
+        && pactl_entry_channels(&sources_out, DEFAULT_SOURCE_NAME).is_some_and(|ch| ch != channels)
+    {
+        info!(
+            source = DEFAULT_SOURCE_NAME,
+            target_channels = channels,
+            "Recreating PipeWire virtual mic for updated channel layout"
+        );
+        unload_pactl_modules_matching(&format!("source_name={DEFAULT_SOURCE_NAME}"));
+        sources_out = run_pactl(&["list", "short", "sources"])?;
+    }
+
     let (source_name, created_source_module) = if has_pactl_entry(&sources_out, DEFAULT_SOURCE_NAME)
     {
         debug!(
             source = DEFAULT_SOURCE_NAME,
-            "Found existing CamCraft virtual microphone"
+            channels, "Found existing CamCraft virtual microphone"
         );
         (DEFAULT_SOURCE_NAME.to_owned(), None)
-    } else if has_pactl_entry(&sources_out, LEGACY_SOURCE_NAME) {
+    } else if channels == 1 && has_pactl_entry(&sources_out, LEGACY_SOURCE_NAME) {
         debug!(
             source = LEGACY_SOURCE_NAME,
             "Found existing legacy CamCraft virtual microphone"
@@ -306,6 +399,7 @@ pub fn ensure_virtual_mic() -> Result<VirtualMicInfo, VmicError> {
         info!(
             source = DEFAULT_SOURCE_NAME,
             description = DEFAULT_SOURCE_DESCRIPTION,
+            channels,
             "Creating PipeWire virtual microphone source"
         );
         let source_desc_quoted =
@@ -319,8 +413,8 @@ pub fn ensure_virtual_mic() -> Result<VirtualMicInfo, VmicError> {
             &master_monitor,
             &source_arg,
             "rate=48000",
-            "channels=1",
-            "channel_map=mono",
+            &ch_arg,
+            map_arg,
             &source_desc_quoted,
         ];
         let fallback = [
@@ -328,6 +422,8 @@ pub fn ensure_virtual_mic() -> Result<VirtualMicInfo, VmicError> {
             "module-remap-source",
             &master_monitor,
             &source_arg,
+            &ch_arg,
+            map_arg,
             source_desc_underscored,
         ];
         let module_id = load_pactl_module(&primary, &fallback)?;
@@ -448,6 +544,21 @@ impl VirtualMicSink {
             }
         }
 
+        if self.sink_name == DEFAULT_SINK_NAME && self.channels != channels {
+            match ensure_virtual_mic_with_channels(channels) {
+                Ok(info) => {
+                    self.source_name = info.source_name;
+                }
+                Err(err) => {
+                    warn!(
+                        error = %err,
+                        channels,
+                        "Failed re-provisioning PipeWire virtual mic channels; continuing with existing node"
+                    );
+                }
+            }
+        }
+
         self.close();
 
         let (backend, mut child) = self.spawn_backend(sample_rate, channels)?;
@@ -484,6 +595,11 @@ impl VirtualMicSink {
     ) -> Result<(&'static str, Child), VmicError> {
         let rate_arg = format!("--rate={sample_rate}");
         let ch_arg = format!("--channels={channels}");
+        let pacat_map_arg = if channels == 2 {
+            "--channel-map=front-left,front-right"
+        } else {
+            "--channel-map=mono"
+        };
         let dev_arg = format!("--device={}", self.sink_name);
         let stream_arg = format!("--stream-name={DEFAULT_SOURCE_DESCRIPTION}");
 
@@ -494,6 +610,7 @@ impl VirtualMicSink {
                 "--format=s16le",
                 &rate_arg,
                 &ch_arg,
+                pacat_map_arg,
                 &dev_arg,
                 "--latency-msec=20",
                 "--process-time-msec=10",
@@ -728,6 +845,187 @@ impl AudioWorkerSender {
     }
 }
 
+/// Builds an RFC 7845 19-byte `OpusHead` extradata header for FFmpeg's Opus decoder.
+#[must_use]
+pub fn build_opus_head_extradata(sample_rate: u32, channels: u16) -> [u8; 19] {
+    let mut head = [0u8; 19];
+    head[0..8].copy_from_slice(b"OpusHead");
+    head[8] = 1;
+    head[9] = u8::try_from(channels).unwrap_or(1);
+    head[10..12].copy_from_slice(&0u16.to_le_bytes());
+    head[12..16].copy_from_slice(&sample_rate.to_le_bytes());
+    head[16..18].copy_from_slice(&0i16.to_le_bytes());
+    head[18] = 0;
+    head
+}
+
+#[inline]
+fn f32_to_i16_sample(sample: f32) -> i16 {
+    if !sample.is_finite() {
+        return 0;
+    }
+    (sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16
+}
+
+/// FFmpeg built-in Opus decoder producing interleaved 16-bit little-endian PCM in a reusable
+/// scratch buffer (zero per-frame heap allocations in steady state).
+pub struct OpusAudioDecoder {
+    decoder: ffmpeg_next::codec::decoder::Audio,
+    raw_frame: AudioFrame,
+    pcm_scratch: Vec<u8>,
+    channels: u16,
+}
+
+impl OpusAudioDecoder {
+    /// Initializes an FFmpeg Opus decoder configured via RFC 7845 `OpusHead` extradata.
+    pub fn new(sample_rate: u32, channels: u16) -> Result<Self, VmicError> {
+        validate_pcm_format(sample_rate, channels)?;
+        ffmpeg_next::init().map_err(|e| VmicError::DecoderError(e.to_string()))?;
+
+        let codec = ffmpeg_next::codec::decoder::find(ffmpeg_next::codec::Id::OPUS)
+            .ok_or_else(|| VmicError::DecoderError("Opus decoder not found in FFmpeg".to_owned()))?;
+        let mut context = ffmpeg_next::codec::Context::new_with_codec(codec);
+
+        let opus_head = build_opus_head_extradata(sample_rate, channels);
+        let extradata_len = opus_head.len();
+        // SAFETY: `context` wraps an initialized `AVCodecContext` created by `new_with_codec`
+        // before opening the decoder; `av_mallocz` allocates `extradata_len + padding` zeroed
+        // bytes owned and freed by `AVCodecContext`.
+        unsafe {
+            let ptr = context.as_mut_ptr();
+            if ptr.is_null() {
+                return Err(VmicError::DecoderError(
+                    "AVCodecContext pointer is null".to_owned(),
+                ));
+            }
+            let total_alloc =
+                extradata_len + (ffmpeg_next::ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize);
+            let buf = ffmpeg_next::ffi::av_mallocz(total_alloc).cast::<u8>();
+            if buf.is_null() {
+                return Err(VmicError::DecoderError(
+                    "failed to allocate OpusHead extradata".to_owned(),
+                ));
+            }
+            std::ptr::copy_nonoverlapping(opus_head.as_ptr(), buf, extradata_len);
+            (*ptr).extradata = buf;
+            (*ptr).extradata_size = extradata_len as std::ffi::c_int;
+        }
+
+        let decoder = context
+            .decoder()
+            .audio()
+            .map_err(|e| VmicError::DecoderError(e.to_string()))?;
+
+        Ok(Self {
+            decoder,
+            raw_frame: AudioFrame::empty(),
+            pcm_scratch: Vec::with_capacity(DEFAULT_FRAME_SAMPLES * 2 * usize::from(channels)),
+            channels,
+        })
+    }
+
+    /// Decodes one Opus packet into interleaved `S16LE` bytes inside the internal scratch buffer.
+    pub fn decode(&mut self, opus_packet: &[u8]) -> Result<&[u8], VmicError> {
+        self.pcm_scratch.clear();
+        let packet = ffmpeg_next::Packet::copy(opus_packet);
+        self.decoder
+            .send_packet(&packet)
+            .map_err(|e| VmicError::DecoderError(e.to_string()))?;
+
+        loop {
+            match self.decoder.receive_frame(&mut self.raw_frame) {
+                Ok(()) => self.append_frame_as_s16le()?,
+                Err(ffmpeg_next::Error::Other { errno }) if errno == EAGAIN => break,
+                Err(ffmpeg_next::Error::Eof) => break,
+                Err(err) => return Err(VmicError::DecoderError(err.to_string())),
+            }
+        }
+
+        Ok(&self.pcm_scratch)
+    }
+
+    fn append_frame_as_s16le(&mut self) -> Result<(), VmicError> {
+        let samples = self.raw_frame.samples();
+        let ch_count = usize::from(self.channels);
+        if samples == 0 || ch_count == 0 {
+            return Ok(());
+        }
+
+        self.pcm_scratch.reserve(samples * ch_count * 2);
+        match self.raw_frame.format() {
+            Sample::F32(SampleType::Planar) => {
+                for s_idx in 0..samples {
+                    let byte_off = s_idx * 4;
+                    for ch in 0..ch_count {
+                        let plane = self.raw_frame.data(ch);
+                        let raw = plane
+                            .get(byte_off..byte_off + 4)
+                            .and_then(|sl| sl.try_into().ok())
+                            .map(f32::from_ne_bytes)
+                            .unwrap_or(0.0);
+                        let pcm = f32_to_i16_sample(raw);
+                        self.pcm_scratch.extend_from_slice(&pcm.to_le_bytes());
+                    }
+                }
+            }
+            Sample::F32(SampleType::Packed) => {
+                let plane = self.raw_frame.data(0);
+                let total_samples = samples * ch_count;
+                for s_idx in 0..total_samples {
+                    let byte_off = s_idx * 4;
+                    let raw = plane
+                        .get(byte_off..byte_off + 4)
+                        .and_then(|sl| sl.try_into().ok())
+                        .map(f32::from_ne_bytes)
+                        .unwrap_or(0.0);
+                    let pcm = f32_to_i16_sample(raw);
+                    self.pcm_scratch.extend_from_slice(&pcm.to_le_bytes());
+                }
+            }
+            Sample::I16(SampleType::Planar) => {
+                for s_idx in 0..samples {
+                    let byte_off = s_idx * 2;
+                    for ch in 0..ch_count {
+                        let plane = self.raw_frame.data(ch);
+                        let raw = plane
+                            .get(byte_off..byte_off + 2)
+                            .and_then(|sl| sl.try_into().ok())
+                            .map(i16::from_ne_bytes)
+                            .unwrap_or(0);
+                        self.pcm_scratch.extend_from_slice(&raw.to_le_bytes());
+                    }
+                }
+            }
+            Sample::I16(SampleType::Packed) => {
+                let plane = self.raw_frame.data(0);
+                let total_samples = samples * ch_count;
+                for s_idx in 0..total_samples {
+                    let byte_off = s_idx * 2;
+                    let raw = plane
+                        .get(byte_off..byte_off + 2)
+                        .and_then(|sl| sl.try_into().ok())
+                        .map(i16::from_ne_bytes)
+                        .unwrap_or(0);
+                    self.pcm_scratch.extend_from_slice(&raw.to_le_bytes());
+                }
+            }
+            other => {
+                return Err(VmicError::DecoderError(format!(
+                    "unsupported decoded Opus sample format: {other:?}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveAudioCodec {
+    PcmS16Le,
+    Opus,
+    Unsupported,
+}
+
 /// Runs the synchronous audio processing loop inside the current thread.
 pub fn run_audio_worker_loop(
     rx: Receiver<AudioWorkerMessage>,
@@ -739,8 +1037,9 @@ pub fn run_audio_worker_loop(
 ) {
     let mut sample_rate = DEFAULT_SAMPLE_RATE;
     let mut channels = DEFAULT_CHANNELS;
-    let mut codec_supported = true;
-    let silence_buf = [0u8; DEFAULT_FRAME_BYTES];
+    let mut active_codec = ActiveAudioCodec::PcmS16Le;
+    let mut opus_decoder: Option<OpusAudioDecoder> = None;
+    let silence_buf = [0u8; DEFAULT_FRAME_BYTES * 2];
 
     while running.load(Ordering::Relaxed) {
         let msg = match rx.recv_timeout(WORKER_POLL_TIMEOUT) {
@@ -751,34 +1050,59 @@ pub fn run_audio_worker_loop(
 
         match msg {
             AudioWorkerMessage::Config(cfg) => {
-                if !cfg.codec.eq_ignore_ascii_case("pcm_s16le") {
+                if let Err(err) = validate_pcm_format(cfg.sample_rate, cfg.channels) {
+                    warn!(error = %err, "Invalid AUDIO_CONFIG parameters");
+                    opus_decoder = None;
+                    active_codec = ActiveAudioCodec::Unsupported;
+                    continue;
+                }
+
+                if cfg.codec.eq_ignore_ascii_case("pcm_s16le") {
+                    sample_rate = cfg.sample_rate;
+                    channels = cfg.channels;
+                    opus_decoder = None;
+                    active_codec = ActiveAudioCodec::PcmS16Le;
+                    info!(
+                        codec = %cfg.codec,
+                        sample_rate,
+                        channels,
+                        "Configured virtual microphone audio stream"
+                    );
+                } else if cfg.codec.eq_ignore_ascii_case("opus") {
+                    match OpusAudioDecoder::new(cfg.sample_rate, cfg.channels) {
+                        Ok(dec) => {
+                            sample_rate = cfg.sample_rate;
+                            channels = cfg.channels;
+                            opus_decoder = Some(dec);
+                            active_codec = ActiveAudioCodec::Opus;
+                            info!(
+                                codec = %cfg.codec,
+                                sample_rate,
+                                channels,
+                                bitrate_kbps = cfg.bitrate_kbps,
+                                "Configured virtual microphone Opus audio decoder"
+                            );
+                        }
+                        Err(err) => {
+                            warn!(error = %err, "Failed to initialize Opus audio decoder");
+                            opus_decoder = None;
+                            active_codec = ActiveAudioCodec::Unsupported;
+                        }
+                    }
+                } else {
                     warn!(
                         codec = %cfg.codec,
                         "Unsupported audio codec received; ignoring incoming audio frames"
                     );
-                    codec_supported = false;
-                    continue;
+                    opus_decoder = None;
+                    active_codec = ActiveAudioCodec::Unsupported;
                 }
-                if let Err(err) = validate_pcm_format(cfg.sample_rate, cfg.channels) {
-                    warn!(error = %err, "Invalid AUDIO_CONFIG parameters");
-                    codec_supported = false;
-                    continue;
-                }
-                sample_rate = cfg.sample_rate;
-                channels = cfg.channels;
-                codec_supported = true;
-                info!(
-                    codec = %cfg.codec,
-                    sample_rate,
-                    channels,
-                    "Configured virtual microphone audio stream"
-                );
             }
             AudioWorkerMessage::Frame { pts_us: _, payload } => {
                 let is_enabled = enabled.load(Ordering::Relaxed);
                 let is_muted = muted.load(Ordering::Relaxed);
 
-                if !is_enabled || !codec_supported {
+                if !is_enabled || active_codec == ActiveAudioCodec::Unsupported {
                     if let Some(ref tx) = level_tx {
                         let _ = tx.try_send(AudioLevelMetrics::silence(is_muted));
                     }
@@ -790,24 +1114,51 @@ pub fn run_audio_worker_loop(
                         let _ = tx.try_send(AudioLevelMetrics::silence(true));
                     }
                     if let Some(ref mut out_sink) = sink {
+                        let opus_pcm_bytes = DEFAULT_FRAME_SAMPLES * 2 * usize::from(channels);
+                        let silence_len = match active_codec {
+                            ActiveAudioCodec::Opus => opus_pcm_bytes,
+                            ActiveAudioCodec::PcmS16Le => payload.len(),
+                            ActiveAudioCodec::Unsupported => 0,
+                        };
                         write_silence_zero_alloc(
                             out_sink.as_mut(),
                             sample_rate,
                             channels,
-                            payload.len(),
+                            silence_len,
                             &silence_buf,
                         );
                     }
                     continue;
                 }
 
+                let pcm_slice: &[u8] = match active_codec {
+                    ActiveAudioCodec::PcmS16Le => &payload,
+                    ActiveAudioCodec::Opus => {
+                        let Some(dec) = opus_decoder.as_mut() else {
+                            continue;
+                        };
+                        match dec.decode(&payload) {
+                            Ok(pcm) => pcm,
+                            Err(err) => {
+                                warn!(error = %err, "Failed decoding Opus audio packet");
+                                continue;
+                            }
+                        }
+                    }
+                    ActiveAudioCodec::Unsupported => continue,
+                };
+
+                if pcm_slice.is_empty() {
+                    continue;
+                }
+
                 if let Some(ref tx) = level_tx {
-                    let metrics = compute_pcm_s16le_level(&payload, false);
+                    let metrics = compute_pcm_s16le_level(pcm_slice, false);
                     let _ = tx.try_send(metrics);
                 }
 
                 if let Some(ref mut out_sink) = sink
-                    && let Err(err) = out_sink.write_samples(sample_rate, channels, &payload)
+                    && let Err(err) = out_sink.write_samples(sample_rate, channels, pcm_slice)
                 {
                     warn!(error = %err, "Transient error writing audio samples to virtual mic");
                 }
@@ -837,7 +1188,7 @@ fn write_silence_zero_alloc(
     sample_rate: u32,
     channels: u16,
     total_bytes: usize,
-    silence_buf: &[u8; DEFAULT_FRAME_BYTES],
+    silence_buf: &[u8],
 ) {
     let mut remaining = total_bytes;
     while remaining > 0 {
@@ -997,6 +1348,7 @@ mod tests {
                 sample_rate: 48_000,
                 channels: 1,
                 codec: "pcm_s16le".to_owned(),
+                bitrate_kbps: None,
             })
             .expect("push config");
 
@@ -1077,6 +1429,7 @@ mod tests {
                 sample_rate: 48_000,
                 channels: 1,
                 codec: "unknown_codec".to_owned(),
+                bitrate_kbps: None,
             })
             .expect("push unsupported config");
 
@@ -1096,5 +1449,108 @@ mod tests {
             written.is_empty(),
             "unsupported codec frames must not write raw bytes to sink"
         );
+    }
+
+    #[test]
+    fn pactl_entry_channels_and_module_ids_parse_correctly() {
+        let sinks = "\
+43\tcamcraft_sink\tPipeWire\ts16le 2ch 48000Hz\tRUNNING
+44\tother_sink\tPipeWire\ts16le 1ch 48000Hz\tSUSPENDED
+";
+        assert_eq!(pactl_entry_channels(sinks, DEFAULT_SINK_NAME), Some(2));
+        assert_eq!(pactl_entry_channels(sinks, "other_sink"), Some(1));
+        assert_eq!(pactl_entry_channels(sinks, "missing"), None);
+
+        let modules = "\
+536870913\tmodule-null-sink\tsink_name=camcraft_sink rate=48000 channels=1
+536870914\tmodule-remap-source\tmaster=camcraft_sink.monitor source_name=camcraft_virtual_mic
+";
+        assert_eq!(
+            find_pactl_module_ids(modules, "sink_name=camcraft_sink"),
+            vec![536_870_913]
+        );
+        assert_eq!(
+            find_pactl_module_ids(modules, "source_name=camcraft_virtual_mic"),
+            vec![536_870_914]
+        );
+    }
+
+    #[test]
+    fn build_opus_head_extradata_matches_rfc7845() {
+        let head = build_opus_head_extradata(48_000, 2);
+        assert_eq!(&head[0..8], b"OpusHead");
+        assert_eq!(head[8], 1);
+        assert_eq!(head[9], 2);
+        assert_eq!(&head[12..16], &48_000u32.to_le_bytes());
+        assert_eq!(head[18], 0);
+    }
+
+    #[test]
+    fn opus_decoder_decodes_mono_and_stereo_silence_packets() {
+        // Canonical RFC 6716 20 ms 48 kHz Opus silence TOC + frame ([0xF8, 0xFF, 0xFE]).
+        let opus_silence = [0xF8_u8, 0xFF, 0xFE];
+
+        let mut mono = OpusAudioDecoder::new(48_000, 1).expect("init mono Opus decoder");
+        let mono_pcm = mono.decode(&opus_silence).expect("decode mono silence");
+        assert_eq!(mono_pcm.len(), DEFAULT_FRAME_BYTES);
+        assert!(mono_pcm.iter().all(|&b| b == 0));
+
+        let mut stereo = OpusAudioDecoder::new(48_000, 2).expect("init stereo Opus decoder");
+        let stereo_pcm = stereo.decode(&opus_silence).expect("decode stereo silence");
+        assert_eq!(stereo_pcm.len(), DEFAULT_FRAME_BYTES * 2);
+        assert!(stereo_pcm.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn audio_worker_decodes_stereo_opus_and_forwards_pcm_to_sink() {
+        let capture = SharedAudioCapture::default();
+        let mock_sink = MockAudioSink {
+            capture: capture.clone(),
+        };
+
+        let running = Arc::new(AtomicBool::new(true));
+        let enabled = Arc::new(AtomicBool::new(true));
+        let muted = Arc::new(AtomicBool::new(false));
+        let (sender, rx) = AudioWorkerSender::new_bounded(enabled.clone(), muted.clone());
+        let (level_tx, level_rx) = crossbeam_channel::bounded(8);
+
+        let handle = spawn_audio_worker(
+            rx,
+            Some(Box::new(mock_sink)),
+            Some(level_tx),
+            running.clone(),
+            enabled,
+            muted,
+        )
+        .expect("spawn audio worker");
+
+        sender
+            .push_config(AudioConfigPayload {
+                sample_rate: 48_000,
+                channels: 2,
+                codec: "opus".to_owned(),
+                bitrate_kbps: Some(96),
+            })
+            .expect("push stereo Opus config");
+
+        assert!(
+            sender
+                .push_frame(1_000, Bytes::from_static(&[0xF8, 0xFF, 0xFE]))
+                .expect("push Opus frame")
+        );
+
+        let lvl = level_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("receive decoded Opus frame level");
+        assert!(!lvl.muted);
+
+        running.store(false, Ordering::Relaxed);
+        sender.stop();
+        handle.join().expect("join audio worker");
+
+        let written = capture.samples.lock().expect("lock written");
+        assert_eq!(written.len(), DEFAULT_FRAME_BYTES * 2);
+        let formats = capture.formats.lock().expect("lock formats");
+        assert_eq!(formats.as_slice(), &[(48_000, 2)]);
     }
 }

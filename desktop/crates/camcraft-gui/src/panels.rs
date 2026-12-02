@@ -1946,6 +1946,21 @@ fn render_audio_tab(app: &mut CamCraftApp, ui: &mut egui::Ui) {
                         .monospace()
                         .small(),
                 );
+                let ch_label = if app.audio_channels == 2 {
+                    "Stereo (2ch)"
+                } else {
+                    "Mono (1ch)"
+                };
+                let codec_label = if app.audio_codec.eq_ignore_ascii_case("opus") {
+                    format!("OPUS {} kbps", app.audio_bitrate_kbps)
+                } else {
+                    "PCM S16LE".to_owned()
+                };
+                ui.label(
+                    egui::RichText::new(format!("48 kHz • {ch_label} • {codec_label}"))
+                        .color(COLOR_TEXT_SECONDARY)
+                        .small(),
+                );
             });
 
         if let Some(ref err) = app.vmic_error {
@@ -1964,6 +1979,52 @@ fn render_audio_tab(app: &mut CamCraftApp, ui: &mut egui::Ui) {
                 .changed()
             {
                 app.send_audio_state();
+            }
+
+            ui.add_space(8.0);
+            theme::field_label(ui, "Channels");
+            if theme::segmented_tab(
+                ui,
+                &mut app.audio_channels,
+                &[(1, "Mono (1ch)"), (2, "Stereo (2ch)")],
+            ) {
+                app.send_audio_state();
+            }
+
+            ui.add_space(8.0);
+            theme::field_label(ui, "Audio Codec");
+            let mut use_opus = app.audio_codec.eq_ignore_ascii_case("opus");
+            if theme::segmented_tab(
+                ui,
+                &mut use_opus,
+                &[(false, "PCM (Lossless)"), (true, "Opus (Low BW)")],
+            ) {
+                app.audio_codec = if use_opus {
+                    "opus".to_owned()
+                } else {
+                    "pcm_s16le".to_owned()
+                };
+                app.send_audio_state();
+            }
+
+            if use_opus {
+                ui.add_space(6.0);
+                theme::field_label(ui, "Opus Bitrate");
+                ui.horizontal(|ui| {
+                    for kbps in [64_u32, 96, 128, 192] {
+                        if theme::pill_toggle_chip(
+                            ui,
+                            app.audio_bitrate_kbps == kbps,
+                            None,
+                            &format!("{kbps}k"),
+                        )
+                        .clicked()
+                        {
+                            app.audio_bitrate_kbps = kbps;
+                            app.send_audio_state();
+                        }
+                    }
+                });
             }
 
             ui.add_space(8.0);

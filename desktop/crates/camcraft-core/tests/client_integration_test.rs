@@ -65,6 +65,9 @@ async fn test_client_receiver_end_to_end_mock_stream() {
                 rotation_deg: 0,
                 audio_enabled: true,
                 audio_muted: false,
+                audio_channels: 1,
+                audio_codec: "pcm_s16le".to_string(),
+                audio_bitrate_kbps: 96,
             },
         };
 
@@ -229,6 +232,9 @@ async fn test_client_receiver_audio_stream_to_worker_sink() {
                 rotation_deg: 0,
                 audio_enabled: true,
                 audio_muted: false,
+                audio_channels: 1,
+                audio_codec: "pcm_s16le".to_string(),
+                audio_bitrate_kbps: 96,
             },
         };
 
@@ -241,6 +247,7 @@ async fn test_client_receiver_audio_stream_to_worker_sink() {
             sample_rate: 48_000,
             channels: 1,
             codec: "pcm_s16le".to_owned(),
+            bitrate_kbps: None,
         };
         Packet::audio_config(2_000, &audio_cfg)
             .unwrap()
@@ -422,6 +429,9 @@ async fn test_client_auto_reconnect_recovers_after_abrupt_drop() {
                 rotation_deg: 0,
                 audio_enabled: true,
                 audio_muted: false,
+                audio_channels: 1,
+                audio_codec: "pcm_s16le".to_string(),
+                audio_bitrate_kbps: 96,
             },
         };
 

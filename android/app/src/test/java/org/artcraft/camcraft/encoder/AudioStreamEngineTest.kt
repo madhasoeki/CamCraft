@@ -10,6 +10,7 @@ import org.artcraft.camcraft.protocol.PacketType
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,10 +21,14 @@ class AudioStreamEngineTest {
     fun audioStreamConstantsMatchProtocolSpec() {
         assertEquals(48_000, AudioStreamEngine.SAMPLE_RATE_HZ)
         assertEquals(1, AudioStreamEngine.CHANNEL_COUNT)
+        assertEquals(1, AudioStreamEngine.CHANNEL_COUNT_MONO)
+        assertEquals(2, AudioStreamEngine.CHANNEL_COUNT_STEREO)
         assertEquals(20, AudioStreamEngine.FRAME_DURATION_MS)
         assertEquals(960, AudioStreamEngine.SAMPLES_PER_FRAME)
         assertEquals(1_920, AudioStreamEngine.FRAME_SIZE_BYTES)
+        assertEquals(3_840, AudioStreamEngine.frameSizeBytesForChannels(2))
         assertEquals("pcm_s16le", AudioStreamEngine.CODEC_PCM_S16LE)
+        assertEquals("opus", AudioStreamEngine.CODEC_OPUS)
     }
 
     @Test
@@ -33,11 +38,31 @@ class AudioStreamEngineTest {
         assertEquals(48_000, parsed.sampleRate)
         assertEquals(1, parsed.channels)
         assertEquals("pcm_s16le", parsed.codec)
+        assertNull(parsed.bitrateKbps)
 
         val packet = CcftPacket.audioConfig(1_234L, AudioStreamEngine.buildAudioConfig())
         assertEquals(PacketType.AUDIO_CONFIG, packet.header.packetType)
         assertEquals(0x03.toByte(), packet.header.packetType.id)
         assertArrayEquals(bytes, packet.payload)
+
+        val stereoOpusBytes = AudioStreamEngine.buildAudioConfigBytes(
+            channels = 2,
+            codec = AudioStreamEngine.CODEC_OPUS,
+            bitrateKbps = 128,
+        )
+        val stereoOpusParsed =
+            CcftJson.decodeFromString<AudioConfigPayload>(stereoOpusBytes.toString(Charsets.UTF_8))
+        assertEquals(48_000, stereoOpusParsed.sampleRate)
+        assertEquals(2, stereoOpusParsed.channels)
+        assertEquals("opus", stereoOpusParsed.codec)
+        assertEquals(128, stereoOpusParsed.bitrateKbps)
+
+        val clamped = AudioStreamEngine.buildAudioConfig(channels = 5, codec = "unknown", bitrateKbps = 999)
+        assertEquals(1, clamped.channels)
+        assertEquals("pcm_s16le", clamped.codec)
+        assertNull(clamped.bitrateKbps)
+        assertEquals(256, AudioStreamEngine.normalizeBitrateKbps(512))
+        assertEquals(32, AudioStreamEngine.normalizeBitrateKbps(8))
     }
 
     @Test
@@ -65,6 +90,11 @@ class AudioStreamEngineTest {
 
         val invalidMin = AudioStreamEngine.calculateBufferSizeBytes(-1)
         assertEquals(AudioStreamEngine.FRAME_SIZE_BYTES * 4, invalidMin)
+
+        val stereoFrameBytes = AudioStreamEngine.frameSizeBytesForChannels(2)
+        val stereoBuf = AudioStreamEngine.calculateBufferSizeBytes(7_000, stereoFrameBytes)
+        assertEquals(stereoFrameBytes * 4, stereoBuf)
+        assertEquals(0, stereoBuf % stereoFrameBytes)
     }
 
     @Test
