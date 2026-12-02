@@ -903,12 +903,9 @@ impl H264Decoder {
             } else {
                 &self.raw_frame
             };
-            let decoded = self.converter.convert(
-                src_frame,
-                frame_pts_us,
-                self.last_is_keyframe,
-                0.0,
-            )?;
+            let decoded =
+                self.converter
+                    .convert(src_frame, frame_pts_us, self.last_is_keyframe, 0.0)?;
             on_frame(decoded);
         }
 
