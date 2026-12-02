@@ -14,8 +14,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -174,6 +174,7 @@ struct UsbdevfsCtrlTransfer {
     data: *mut libc::c_void,
 }
 
+#[cfg(test)]
 #[repr(C)]
 struct UsbdevfsBulkTransfer {
     ep: u32,
@@ -216,7 +217,7 @@ impl UsbdevfsUrb {
         }
     }
 
-    fn reset_bulk_in(&mut self, ep_in: u8, buf: &mut [u8]) {
+    fn reset_bulk_in(&mut self, ep_in: u8, buf: &mut [u8], tag: usize) {
         self.urb_type = USBDEVFS_URB_TYPE_BULK;
         self.endpoint = ep_in;
         self.status = 0;
@@ -232,7 +233,26 @@ impl UsbdevfsUrb {
         self.number_of_packets = 0;
         self.error_count = 0;
         self.signr = 0;
-        self.usercontext = std::ptr::null_mut();
+        self.usercontext = tag as *mut libc::c_void;
+    }
+
+    fn reset_bulk_out(&mut self, ep_out: u8, buf: &[u8], tag: usize) {
+        self.urb_type = USBDEVFS_URB_TYPE_BULK;
+        self.endpoint = ep_out;
+        self.status = 0;
+        self.flags = 0;
+        self.buffer = if buf.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            buf.as_ptr().cast_mut().cast::<libc::c_void>()
+        };
+        self.buffer_length = i32::try_from(buf.len()).unwrap_or(i32::MAX);
+        self.actual_length = 0;
+        self.start_frame = 0;
+        self.number_of_packets = 0;
+        self.error_count = 0;
+        self.signr = 0;
+        self.usercontext = tag as *mut libc::c_void;
     }
 }
 
@@ -244,6 +264,11 @@ struct UsbdevfsDisconnectClaim {
 }
 
 const USBDEVFS_URB_TYPE_BULK: u8 = 3;
+const URB_TAG_RX: usize = 1;
+const URB_TAG_TX: usize = 2;
+const URB_POLL_SLICE_MS: i32 = 10;
+const WORKER_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+const WORKER_DRAIN_SLICE: Duration = Duration::from_millis(25);
 
 const IOC_WRITE: u32 = 1;
 const IOC_READ: u32 = 2;
@@ -277,9 +302,11 @@ const fn iowr<T>(ty: u8, nr: u8) -> libc::Ioctl {
 }
 
 const USBDEVFS_CONTROL: libc::Ioctl = iowr::<UsbdevfsCtrlTransfer>(b'U', 0);
+#[cfg(test)]
 const USBDEVFS_BULK: libc::Ioctl = iowr::<UsbdevfsBulkTransfer>(b'U', 2);
 const USBDEVFS_SUBMITURB: libc::Ioctl = ior::<UsbdevfsUrb>(b'U', 10);
 const USBDEVFS_DISCARDURB: libc::Ioctl = io_ioctl(b'U', 11);
+#[cfg(test)]
 const USBDEVFS_REAPURB: libc::Ioctl = iow::<*mut UsbdevfsUrb>(b'U', 12);
 const USBDEVFS_REAPURBNDELAY: libc::Ioctl = iow::<*mut UsbdevfsUrb>(b'U', 13);
 const USBDEVFS_CLAIMINTERFACE: libc::Ioctl = ior::<u32>(b'U', 15);
@@ -551,6 +578,66 @@ pub struct AoaConnection {
     endpoints: BulkEndpoints,
 }
 
+struct AoaWorkerCount {
+    count: Mutex<usize>,
+    cv: Condvar,
+}
+
+static ACTIVE_AOA_WORKERS: LazyLock<AoaWorkerCount> = LazyLock::new(|| AoaWorkerCount {
+    count: Mutex::new(0),
+    cv: Condvar::new(),
+});
+
+struct AoaWorkerGuard;
+
+impl AoaWorkerGuard {
+    fn new() -> Self {
+        let mut count = ACTIVE_AOA_WORKERS
+            .count
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *count = count.saturating_add(1);
+        Self
+    }
+}
+
+impl Drop for AoaWorkerGuard {
+    fn drop(&mut self) {
+        let mut count = ACTIVE_AOA_WORKERS
+            .count
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            ACTIVE_AOA_WORKERS.cv.notify_all();
+        }
+    }
+}
+
+fn wait_for_active_aoa_workers(shutdown: &AtomicBool, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    let mut count = ACTIVE_AOA_WORKERS
+        .count
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    while *count > 0 && !shutdown.load(Ordering::Relaxed) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            warn!(
+                active_workers = *count,
+                "Timed out waiting for previous AOA workers to release USB interface"
+            );
+            break;
+        }
+        let wait_for = remaining.min(WORKER_DRAIN_SLICE);
+        let (next_count, _) = ACTIVE_AOA_WORKERS
+            .cv
+            .wait_timeout(count, wait_for)
+            .unwrap_or_else(|p| p.into_inner());
+        count = next_count;
+    }
+}
+
 /// Join/stop handle for the OS worker threads backing an AOA [`tokio::net::UnixStream`].
 #[derive(Debug)]
 pub struct AoaStreamHandle {
@@ -573,6 +660,22 @@ impl AoaStreamHandle {
         }
         if let Some(handle) = self.tx_thread.take() {
             let _ = handle.join();
+        }
+    }
+
+    /// Detaches this handle so dropping it does not signal the background AOA workers to stop.
+    pub fn detach(mut self) {
+        self.cleanup_stream = None;
+        self.rx_thread = None;
+        self.tx_thread = None;
+    }
+}
+
+impl Drop for AoaStreamHandle {
+    fn drop(&mut self) {
+        if let Some(stream) = self.cleanup_stream.take() {
+            self.worker_stop.store(true, Ordering::Relaxed);
+            let _ = stream.shutdown(std::net::Shutdown::Both);
         }
     }
 }
@@ -599,7 +702,8 @@ impl AoaConnection {
         self,
         shutdown: Arc<AtomicBool>,
     ) -> Result<TokioUnixStream, UsbAoaError> {
-        let (stream, _handle) = self.into_tokio_stream_with_handle(shutdown)?;
+        let (stream, handle) = self.into_tokio_stream_with_handle(shutdown)?;
+        handle.detach();
         Ok(stream)
     }
 
@@ -628,8 +732,11 @@ impl AoaConnection {
         let cleanup_stream = rx_stream.try_clone()?;
 
         let worker_stop = Arc::new(AtomicBool::new(false));
+        let router = Arc::new(UrbReapRouter::new());
 
+        let rx_worker_guard = AoaWorkerGuard::new();
         let rx_guard = Arc::clone(&guard);
+        let rx_router = Arc::clone(&router);
         let rx_shutdown = Arc::clone(&shutdown);
         let rx_stop = Arc::clone(&worker_stop);
         let rx_ep = endpoints.ep_in;
@@ -637,10 +744,20 @@ impl AoaConnection {
         let rx_thread = thread::Builder::new()
             .name("camcraft-aoa-rx".to_owned())
             .spawn(move || {
-                run_aoa_rx_worker(rx_guard, rx_ep, rx_stream, rx_shutdown, rx_stop);
+                run_aoa_rx_worker(
+                    rx_worker_guard,
+                    rx_guard,
+                    rx_router,
+                    rx_ep,
+                    rx_stream,
+                    rx_shutdown,
+                    rx_stop,
+                );
             })?;
 
+        let tx_worker_guard = AoaWorkerGuard::new();
         let tx_guard = guard;
+        let tx_router = router;
         let tx_shutdown = shutdown;
         let tx_stop = Arc::clone(&worker_stop);
         let tx_ep = endpoints.ep_out;
@@ -648,7 +765,15 @@ impl AoaConnection {
         let tx_thread = match thread::Builder::new()
             .name("camcraft-aoa-tx".to_owned())
             .spawn(move || {
-                run_aoa_tx_worker(tx_guard, tx_ep, tx_stream, tx_shutdown, tx_stop);
+                run_aoa_tx_worker(
+                    tx_worker_guard,
+                    tx_guard,
+                    tx_router,
+                    tx_ep,
+                    tx_stream,
+                    tx_shutdown,
+                    tx_stop,
+                );
             }) {
             Ok(handle) => handle,
             Err(err) => {
@@ -675,6 +800,79 @@ impl AoaConnection {
 enum UrbCompletion {
     Continue { bytes: usize },
     Fatal { bytes: usize, os_error: i32 },
+}
+
+#[derive(Default)]
+struct UrbReapState {
+    rx_done: Option<UrbCompletion>,
+    tx_done: Option<UrbCompletion>,
+}
+
+struct UrbReapRouter {
+    reap_lock: Mutex<()>,
+    state: Mutex<UrbReapState>,
+}
+
+impl UrbReapRouter {
+    fn new() -> Self {
+        Self {
+            reap_lock: Mutex::new(()),
+            state: Mutex::new(UrbReapState::default()),
+        }
+    }
+
+    fn record_completion(&self, tag: usize, completion: UrbCompletion) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        match tag {
+            URB_TAG_RX => state.rx_done = Some(completion),
+            URB_TAG_TX => state.tx_done = Some(completion),
+            _ => warn!(tag, "Reaped URB with unknown usercontext tag on usbdevfs fd"),
+        }
+    }
+
+    fn take_completion(&self, tag: usize) -> Option<UrbCompletion> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        match tag {
+            URB_TAG_RX => state.rx_done.take(),
+            URB_TAG_TX => state.tx_done.take(),
+            _ => None,
+        }
+    }
+
+    /// Drains all completed URBs on `fd` via `USBDEVFS_REAPURBNDELAY` and routes each
+    /// completion to its tagged slot (`URB_TAG_RX` or `URB_TAG_TX`).
+    ///
+    /// # Safety
+    /// - `fd` must be an open `usbdevfs` file descriptor.
+    /// - Any reaped URB must belong to an in-flight transfer whose buffer remains valid.
+    unsafe fn drain_ready(&self, fd: RawFd) -> Result<(), std::io::Error> {
+        let _reap_guard = self.reap_lock.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            // SAFETY: Caller guarantees `fd` is an open `usbdevfs` fd and `_reap_guard`
+            // serializes non-blocking reap calls across RX and TX workers.
+            match unsafe { reap_urb_ndelay(fd) }? {
+                Some(reaped) => {
+                    // SAFETY: `reaped` was returned by `USBDEVFS_REAPURBNDELAY`, so reading
+                    // its completion fields before recording is valid.
+                    let (tag, status, actual_length, buffer_length) = unsafe {
+                        (
+                            (*reaped).usercontext as usize,
+                            (*reaped).status,
+                            (*reaped).actual_length,
+                            (*reaped).buffer_length,
+                        )
+                    };
+                    let completion = classify_reaped_urb(
+                        status,
+                        actual_length,
+                        usize::try_from(buffer_length).unwrap_or(0),
+                    );
+                    self.record_completion(tag, completion);
+                }
+                None => return Ok(()),
+            }
+        }
+    }
 }
 
 fn classify_reaped_urb(status: i32, actual_length: i32, max_len: usize) -> UrbCompletion {
@@ -722,7 +920,9 @@ fn forward_aoa_rx_bytes(
 }
 
 fn run_aoa_rx_worker(
+    worker_guard: AoaWorkerGuard,
     guard: Arc<InterfaceReleaseGuard>,
+    router: Arc<UrbReapRouter>,
     ep_in: u8,
     mut stream: StdUnixStream,
     shutdown: Arc<AtomicBool>,
@@ -732,6 +932,9 @@ fn run_aoa_rx_worker(
         warn!(ep = %format!("0x{ep_in:02x}"), "AOA RX endpoint is not Bulk IN");
         worker_stop.store(true, Ordering::Relaxed);
         let _ = stream.shutdown(std::net::Shutdown::Both);
+        drop(guard);
+        drop(stream);
+        drop(worker_guard);
         return;
     }
 
@@ -739,22 +942,30 @@ fn run_aoa_rx_worker(
     let mut urb = Box::new(UsbdevfsUrb::zeroed());
     let fd = guard.file.as_raw_fd();
 
-    // Only RX submits async URBs on `fd`; TX uses synchronous `USBDEVFS_BULK` so RX can never reap TX URBs.
     while !shutdown.load(Ordering::Relaxed) && !worker_stop.load(Ordering::Relaxed) {
-        urb.reset_bulk_in(ep_in, &mut scratch);
+        urb.reset_bulk_in(ep_in, &mut scratch, URB_TAG_RX);
         let urb_ptr: *mut UsbdevfsUrb = &mut *urb;
 
         // SAFETY: `fd` is an open `usbdevfs` fd kept alive by `guard`, `urb` is heap-pinned and
         // exclusively owned by this thread, and `urb.buffer` points to `scratch` which stays alive
-        // and unaccessed until `wait_and_reap_rx_urb` reaps the URB.
+        // and unaccessed until `wait_and_reap_urb` reaps the URB with `URB_TAG_RX`.
         if let Err(err) = unsafe { submit_urb(fd, urb_ptr) } {
             debug!(error = %err, ep = %format!("0x{ep_in:02x}"), "AOA RX submit URB failed");
             break;
         }
 
-        // SAFETY: `urb_ptr` was just submitted on `fd` and has not yet been reaped.
-        let completion = match unsafe { wait_and_reap_rx_urb(fd, urb_ptr, &shutdown, &worker_stop) }
-        {
+        // SAFETY: `urb_ptr` was just submitted on `fd` with `URB_TAG_RX` and has not yet been reaped.
+        let completion = match unsafe {
+            wait_and_reap_urb(
+                &router,
+                fd,
+                urb_ptr,
+                URB_TAG_RX,
+                BULK_IN_TIMEOUT_MS,
+                &shutdown,
+                &worker_stop,
+            )
+        } {
             Ok(c) => c,
             Err(err) => {
                 debug!(error = %err, ep = %format!("0x{ep_in:02x}"), "AOA RX reap URB failed");
@@ -781,16 +992,33 @@ fn run_aoa_rx_worker(
 
     worker_stop.store(true, Ordering::Relaxed);
     let _ = stream.shutdown(std::net::Shutdown::Both);
+    // Drop `guard` before `worker_guard` so `USBDEVFS_RELEASEINTERFACE` completes before signaling.
+    drop(guard);
+    drop(stream);
+    drop(worker_guard);
 }
 
 fn run_aoa_tx_worker(
+    worker_guard: AoaWorkerGuard,
     guard: Arc<InterfaceReleaseGuard>,
+    router: Arc<UrbReapRouter>,
     ep_out: u8,
     mut stream: StdUnixStream,
     shutdown: Arc<AtomicBool>,
     worker_stop: Arc<AtomicBool>,
 ) {
+    if (ep_out & 0x80) != 0 {
+        warn!(ep = %format!("0x{ep_out:02x}"), "AOA TX endpoint is not Bulk OUT");
+        worker_stop.store(true, Ordering::Relaxed);
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        drop(guard);
+        drop(stream);
+        drop(worker_guard);
+        return;
+    }
+
     let mut scratch = vec![0u8; AOA_MAX_BULK_CHUNK];
+    let mut urb = Box::new(UsbdevfsUrb::zeroed());
     let fd = guard.file.as_raw_fd();
 
     while !shutdown.load(Ordering::Relaxed) && !worker_stop.load(Ordering::Relaxed) {
@@ -800,9 +1028,15 @@ fn run_aoa_tx_worker(
                 break;
             }
             Ok(n) => {
-                if let Err(e) =
-                    write_bulk_out_chunked(fd, ep_out, &scratch[..n], &shutdown, &worker_stop)
-                {
+                if let Err(e) = write_bulk_out_chunked(
+                    &router,
+                    fd,
+                    ep_out,
+                    &mut urb,
+                    &scratch[..n],
+                    &shutdown,
+                    &worker_stop,
+                ) {
                     debug!(
                         error = %e,
                         ep = %format!("0x{ep_out:02x}"),
@@ -828,26 +1062,10 @@ fn run_aoa_tx_worker(
 
     worker_stop.store(true, Ordering::Relaxed);
     let _ = stream.shutdown(std::net::Shutdown::Both);
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BulkOutErrorKind {
-    Retryable,
-    Fatal,
-}
-
-fn classify_bulk_out_error(err: &std::io::Error) -> BulkOutErrorKind {
-    if matches!(
-        err.raw_os_error(),
-        Some(libc::ETIMEDOUT | libc::EAGAIN | libc::EINTR)
-    ) || matches!(
-        err.kind(),
-        ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
-    ) {
-        BulkOutErrorKind::Retryable
-    } else {
-        BulkOutErrorKind::Fatal
-    }
+    // Drop `guard` before `worker_guard` so `USBDEVFS_RELEASEINTERFACE` completes before signaling.
+    drop(guard);
+    drop(stream);
+    drop(worker_guard);
 }
 
 fn write_bulk_out_chunked_with<F>(
@@ -857,7 +1075,7 @@ fn write_bulk_out_chunked_with<F>(
     mut send_chunk: F,
 ) -> Result<(), std::io::Error>
 where
-    F: FnMut(&[u8]) -> Result<usize, std::io::Error>,
+    F: FnMut(&[u8]) -> Result<UrbCompletion, std::io::Error>,
 {
     for chunk in data.chunks(AOA_MAX_BULK_CHUNK) {
         let mut sent = 0usize;
@@ -868,16 +1086,13 @@ where
                     "AOA bulk OUT stopped by shutdown",
                 ));
             }
-            match send_chunk(&chunk[sent..]) {
-                Ok(0) => {
-                    return Err(std::io::Error::new(
-                        ErrorKind::WriteZero,
-                        "usbdevfs bulk OUT wrote 0 bytes",
-                    ));
+            match send_chunk(&chunk[sent..])? {
+                UrbCompletion::Continue { bytes } => {
+                    sent += bytes.min(chunk.len() - sent);
                 }
-                Ok(n) => sent += n.min(chunk.len() - sent),
-                Err(e) if classify_bulk_out_error(&e) == BulkOutErrorKind::Retryable => continue,
-                Err(e) => return Err(e),
+                UrbCompletion::Fatal { os_error, .. } => {
+                    return Err(std::io::Error::from_raw_os_error(os_error));
+                }
             }
         }
     }
@@ -885,14 +1100,33 @@ where
 }
 
 fn write_bulk_out_chunked(
+    router: &UrbReapRouter,
     fd: RawFd,
     ep_out: u8,
+    urb: &mut UsbdevfsUrb,
     data: &[u8],
     shutdown: &AtomicBool,
     worker_stop: &AtomicBool,
 ) -> Result<(), std::io::Error> {
     write_bulk_out_chunked_with(data, shutdown, worker_stop, |slice| {
-        usbdevfs_bulk_out(fd, ep_out, slice, BULK_OUT_TIMEOUT_MS)
+        urb.reset_bulk_out(ep_out, slice, URB_TAG_TX);
+        let urb_ptr: *mut UsbdevfsUrb = &mut *urb;
+        // SAFETY: `fd` is an open `usbdevfs` fd, `urb` is heap-pinned and exclusively owned by
+        // the TX worker, and `slice` stays borrowed and immutable until `wait_and_reap_urb` reaps
+        // the URB tagged with `URB_TAG_TX`.
+        unsafe { submit_urb(fd, urb_ptr)? };
+        // SAFETY: `urb_ptr` was just submitted on `fd` with `URB_TAG_TX` and has not been reaped.
+        unsafe {
+            wait_and_reap_urb(
+                router,
+                fd,
+                urb_ptr,
+                URB_TAG_TX,
+                BULK_OUT_TIMEOUT_MS,
+                shutdown,
+                worker_stop,
+            )
+        }
     })
 }
 
@@ -912,6 +1146,11 @@ pub fn connect_aoa_device() -> Result<AoaConnection, UsbAoaError> {
 pub fn connect_aoa_device_with_shutdown(
     shutdown: &AtomicBool,
 ) -> Result<AoaConnection, UsbAoaError> {
+    if shutdown.load(Ordering::Relaxed) {
+        return Err(UsbAoaError::Disconnected);
+    }
+
+    wait_for_active_aoa_workers(shutdown, WORKER_DRAIN_TIMEOUT);
     if shutdown.load(Ordering::Relaxed) {
         return Err(UsbAoaError::Disconnected);
     }
@@ -963,7 +1202,7 @@ pub fn connect_aoa_device_with_shutdown(
             }
         };
 
-        match try_start_aoa_handshake(file.as_raw_fd(), dev) {
+        match try_start_aoa_handshake(file.as_raw_fd(), dev, shutdown) {
             Ok(true) => {
                 info!(
                     vid = %format!("{:04x}", dev.vid),
@@ -978,6 +1217,10 @@ pub fn connect_aoa_device_with_shutdown(
             }
             Ok(false) => {
                 drop(file);
+            }
+            Err(UsbAoaError::Disconnected) => {
+                drop(file);
+                return Err(UsbAoaError::Disconnected);
             }
             Err(err) => {
                 debug!(
@@ -1112,9 +1355,17 @@ fn open_and_claim_aoa(dev: &UsbDeviceInfo) -> Result<AoaConnection, UsbAoaError>
     })
 }
 
-fn try_start_aoa_handshake(fd: RawFd, dev: &UsbDeviceInfo) -> Result<bool, UsbAoaError> {
+fn try_start_aoa_handshake(
+    fd: RawFd,
+    dev: &UsbDeviceInfo,
+    shutdown: &AtomicBool,
+) -> Result<bool, UsbAoaError> {
+    if shutdown.load(Ordering::Relaxed) {
+        return Err(UsbAoaError::Disconnected);
+    }
+
     let mut proto_buf = [0u8; 2];
-    let Ok(n) = usbdevfs_control_in(
+    let n = match usbdevfs_control_in(
         fd,
         CTRL_REQ_TYPE_IN_VENDOR,
         AOA_GET_PROTOCOL,
@@ -1122,8 +1373,11 @@ fn try_start_aoa_handshake(fd: RawFd, dev: &UsbDeviceInfo) -> Result<bool, UsbAo
         0,
         &mut proto_buf,
         CTRL_TIMEOUT_MS,
-    ) else {
-        return Ok(false);
+        shutdown,
+    ) {
+        Ok(n) => n,
+        Err(_) if shutdown.load(Ordering::Relaxed) => return Err(UsbAoaError::Disconnected),
+        Err(_) => return Ok(false),
     };
 
     if n < 2 {
@@ -1150,10 +1404,13 @@ fn try_start_aoa_handshake(fd: RawFd, dev: &UsbDeviceInfo) -> Result<bool, UsbAo
     ];
 
     for &(value, index) in &AOA_STRINGS {
+        if shutdown.load(Ordering::Relaxed) {
+            return Err(UsbAoaError::Disconnected);
+        }
         let mut payload = Vec::with_capacity(value.len() + 1);
         payload.extend_from_slice(value.as_bytes());
         payload.push(0);
-        usbdevfs_control_out(
+        if let Err(err) = usbdevfs_control_out(
             fd,
             CTRL_REQ_TYPE_OUT_VENDOR,
             AOA_SEND_STRING,
@@ -1161,10 +1418,20 @@ fn try_start_aoa_handshake(fd: RawFd, dev: &UsbDeviceInfo) -> Result<bool, UsbAo
             index,
             &payload,
             CTRL_TIMEOUT_MS,
-        )?;
+            shutdown,
+        ) {
+            if shutdown.load(Ordering::Relaxed) {
+                return Err(UsbAoaError::Disconnected);
+            }
+            return Err(err.into());
+        }
     }
 
-    usbdevfs_control_out(
+    if shutdown.load(Ordering::Relaxed) {
+        return Err(UsbAoaError::Disconnected);
+    }
+
+    if let Err(err) = usbdevfs_control_out(
         fd,
         CTRL_REQ_TYPE_OUT_VENDOR,
         AOA_START_ACCESSORY,
@@ -1172,7 +1439,13 @@ fn try_start_aoa_handshake(fd: RawFd, dev: &UsbDeviceInfo) -> Result<bool, UsbAo
         0,
         &[],
         CTRL_TIMEOUT_MS,
-    )?;
+        shutdown,
+    ) {
+        if shutdown.load(Ordering::Relaxed) {
+            return Err(UsbAoaError::Disconnected);
+        }
+        return Err(err.into());
+    }
 
     Ok(true)
 }
@@ -1248,7 +1521,7 @@ fn clear_halt(fd: RawFd, ep: u8) -> Result<(), UsbAoaError> {
     Ok(())
 }
 
-/// Executes a raw `USBDEVFS_CONTROL` ioctl, retrying on `EINTR`.
+/// Executes a raw `USBDEVFS_CONTROL` ioctl, checking `shutdown` before each attempt and `EINTR` retry.
 ///
 /// # Safety
 /// - `fd` must be an open `usbdevfs` file descriptor.
@@ -1257,9 +1530,16 @@ fn clear_halt(fd: RawFd, ep: u8) -> Result<(), UsbAoaError> {
 unsafe fn usbdevfs_control_raw(
     fd: RawFd,
     ctrl: UsbdevfsCtrlTransfer,
+    shutdown: &AtomicBool,
 ) -> Result<usize, std::io::Error> {
     let max_len = usize::from(ctrl.w_length);
     loop {
+        if shutdown.load(Ordering::Relaxed) {
+            return Err(std::io::Error::new(
+                ErrorKind::Interrupted,
+                "AOA control transfer cancelled by shutdown",
+            ));
+        }
         let mut req = ctrl;
         // SAFETY: Caller guarantees `fd`, `ctrl.data`, and `ctrl.w_length` invariants for `USBDEVFS_CONTROL`.
         let rc =
@@ -1275,6 +1555,7 @@ unsafe fn usbdevfs_control_raw(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn usbdevfs_control_in(
     fd: RawFd,
     b_request_type: u8,
@@ -1283,6 +1564,7 @@ fn usbdevfs_control_in(
     w_index: u16,
     data: &mut [u8],
     timeout_ms: u32,
+    shutdown: &AtomicBool,
 ) -> Result<usize, std::io::Error> {
     if (b_request_type & 0x80) == 0 {
         return Err(std::io::Error::new(
@@ -1316,10 +1598,12 @@ fn usbdevfs_control_in(
                 timeout: timeout_ms,
                 data: data_ptr,
             },
+            shutdown,
         )
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn usbdevfs_control_out(
     fd: RawFd,
     b_request_type: u8,
@@ -1328,6 +1612,7 @@ fn usbdevfs_control_out(
     w_index: u16,
     data: &[u8],
     timeout_ms: u32,
+    shutdown: &AtomicBool,
 ) -> Result<usize, std::io::Error> {
     if (b_request_type & 0x80) != 0 {
         return Err(std::io::Error::new(
@@ -1361,36 +1646,8 @@ fn usbdevfs_control_out(
                 timeout: timeout_ms,
                 data: data_ptr,
             },
+            shutdown,
         )
-    }
-}
-
-/// Executes a raw `USBDEVFS_BULK` ioctl.
-///
-/// # Safety
-/// - `fd` must be an open `usbdevfs` file descriptor.
-/// - `data_ptr` must be null (if `len == 0`) or valid for `len` bytes for the duration of the
-///   ioctl (`mut` if `ep & 0x80 != 0`).
-unsafe fn usbdevfs_bulk_raw(
-    fd: RawFd,
-    ep: u8,
-    len: u32,
-    data_ptr: *mut libc::c_void,
-    timeout_ms: u32,
-) -> Result<usize, std::io::Error> {
-    let mut bulk = UsbdevfsBulkTransfer {
-        ep: u32::from(ep),
-        len,
-        timeout: timeout_ms,
-        data: data_ptr,
-    };
-
-    // SAFETY: Caller guarantees `fd`, `ep` direction, `data_ptr`, and `len` invariants.
-    let rc = unsafe { libc::ioctl(fd, USBDEVFS_BULK, (&raw mut bulk).cast::<libc::c_void>()) };
-    if rc >= 0 {
-        Ok((rc as usize).min(len as usize))
-    } else {
-        Err(std::io::Error::last_os_error())
     }
 }
 
@@ -1442,88 +1699,42 @@ unsafe fn reap_urb_ndelay(fd: RawFd) -> Result<Option<*mut UsbdevfsUrb>, std::io
     }
 }
 
-/// Performs a blocking URB reap via `USBDEVFS_REAPURB`, retrying on `EINTR`.
-///
-/// # Safety
-/// - `fd` must be an open `usbdevfs` file descriptor with a pending/completed URB.
-unsafe fn reap_urb_blocking(fd: RawFd) -> Result<*mut UsbdevfsUrb, std::io::Error> {
-    let mut reaped: *mut UsbdevfsUrb = std::ptr::null_mut();
-    loop {
-        // SAFETY: `fd` is an open `usbdevfs` fd and `reaped` is a valid stack pointer receiving `*mut UsbdevfsUrb`.
-        let rc = unsafe {
-            libc::ioctl(
-                fd,
-                USBDEVFS_REAPURB,
-                (&raw mut reaped).cast::<libc::c_void>(),
-            )
-        };
-        if rc >= 0 {
-            return Ok(reaped);
-        }
-        let err = std::io::Error::last_os_error();
-        if err.raw_os_error() == Some(libc::EINTR) {
-            continue;
-        }
-        return Err(err);
-    }
-}
-
-/// Cancels an in-flight URB with `USBDEVFS_DISCARDURB` and reaps it with `USBDEVFS_REAPURB`.
+/// Cancels an in-flight URB with `USBDEVFS_DISCARDURB` and reaps via `router` until its tagged
+/// completion arrives.
 ///
 /// # Safety
 /// - `fd` must be an open `usbdevfs` file descriptor.
-/// - `urb_ptr` must correspond to a previously submitted URB that has not yet been reaped.
-unsafe fn discard_and_reap_urb(
+/// - `urb_ptr` must correspond to a previously submitted URB with `usercontext == tag` that has
+///   not yet been consumed from `router`.
+unsafe fn cancel_and_reap_tagged(
+    router: &UrbReapRouter,
     fd: RawFd,
     urb_ptr: *mut UsbdevfsUrb,
-) -> Result<*mut UsbdevfsUrb, std::io::Error> {
+    tag: usize,
+) -> Result<UrbCompletion, std::io::Error> {
+    if let Some(completion) = router.take_completion(tag) {
+        return Ok(completion);
+    }
+
     // SAFETY: Caller guarantees `fd` is open and `urb_ptr` was submitted via `USBDEVFS_SUBMITURB`.
     let rc = unsafe { libc::ioctl(fd, USBDEVFS_DISCARDURB, urb_ptr.cast::<libc::c_void>()) };
     if rc < 0 {
         let err = std::io::Error::last_os_error();
-        // `ENOENT` / `EINVAL` indicates the URB completed just before discard; still reap it.
         if !matches!(err.raw_os_error(), Some(libc::ENOENT | libc::EINVAL)) {
-            // SAFETY: Best-effort non-blocking reap in case kernel completed the URB during disconnect.
-            if let Ok(Some(reaped)) = unsafe { reap_urb_ndelay(fd) } {
-                return Ok(reaped);
+            // SAFETY: Best-effort reap in case another worker or kernel completed the URB during disconnect.
+            let _ = unsafe { router.drain_ready(fd) };
+            if let Some(completion) = router.take_completion(tag) {
+                return Ok(completion);
             }
             return Err(err);
         }
     }
 
-    // SAFETY: The URB was either cancelled by `USBDEVFS_DISCARDURB` or had already finished.
-    unsafe { reap_urb_blocking(fd) }
-}
-
-/// Polls `fd` for URB completion up to `BULK_IN_TIMEOUT_MS`, reaping immediately or cancelling and
-/// reaping on timeout/shutdown while preserving any `actual_length > 0` partial transfer.
-///
-/// # Safety
-/// - `fd` must be an open `usbdevfs` file descriptor.
-/// - `urb_ptr` must be a valid, currently submitted URB whose buffer has capacity `>= AOA_MAX_BULK_CHUNK`.
-unsafe fn wait_and_reap_rx_urb(
-    fd: RawFd,
-    urb_ptr: *mut UsbdevfsUrb,
-    shutdown: &AtomicBool,
-    worker_stop: &AtomicBool,
-) -> Result<UrbCompletion, std::io::Error> {
     loop {
-        if shutdown.load(Ordering::Relaxed) || worker_stop.load(Ordering::Relaxed) {
-            // SAFETY: Caller guarantees `fd` and `urb_ptr` remain valid and submitted.
-            let reaped = unsafe { discard_and_reap_urb(fd, urb_ptr)? };
-            // SAFETY: `reaped` was returned by `USBDEVFS_REAPURB`, returning ownership to us.
-            let (status, actual_length, buffer_length) = unsafe {
-                (
-                    (*reaped).status,
-                    (*reaped).actual_length,
-                    (*reaped).buffer_length,
-                )
-            };
-            return Ok(classify_reaped_urb(
-                status,
-                actual_length,
-                usize::try_from(buffer_length).unwrap_or(0),
-            ));
+        // SAFETY: `fd` is an open `usbdevfs` fd and all submitted buffers remain pinned until reaped.
+        unsafe { router.drain_ready(fd)? };
+        if let Some(completion) = router.take_completion(tag) {
+            return Ok(completion);
         }
 
         let mut pfd = libc::pollfd {
@@ -1531,110 +1742,93 @@ unsafe fn wait_and_reap_rx_urb(
             events: libc::POLLOUT | libc::POLLERR | libc::POLLHUP,
             revents: 0,
         };
+        // SAFETY: `pfd` points to a valid stack `libc::pollfd` for the duration of `poll`.
+        let poll_rc = unsafe { libc::poll(&raw mut pfd, 1, URB_POLL_SLICE_MS) };
+        if poll_rc < 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return Err(err);
+        }
+    }
+}
+
+/// Polls `fd` for URB completion up to `timeout_ms`, routing ready completions through `router`
+/// and cancelling/reaping on timeout or shutdown while preserving accurate `actual_length` bytes.
+///
+/// # Safety
+/// - `fd` must be an open `usbdevfs` file descriptor.
+/// - `urb_ptr` must be a valid, currently submitted URB tagged with `tag` whose buffer stays alive.
+unsafe fn wait_and_reap_urb(
+    router: &UrbReapRouter,
+    fd: RawFd,
+    urb_ptr: *mut UsbdevfsUrb,
+    tag: usize,
+    timeout_ms: u32,
+    shutdown: &AtomicBool,
+    worker_stop: &AtomicBool,
+) -> Result<UrbCompletion, std::io::Error> {
+    let deadline = Instant::now() + Duration::from_millis(u64::from(timeout_ms));
+
+    loop {
+        if let Some(completion) = router.take_completion(tag) {
+            return Ok(completion);
+        }
+
+        // SAFETY: `fd` is an open `usbdevfs` fd and all submitted URBs remain pinned until taken.
+        if let Err(err) = unsafe { router.drain_ready(fd) } {
+            if let Some(completion) = router.take_completion(tag) {
+                return Ok(completion);
+            }
+            // SAFETY: Best-effort cleanup of submitted URB before propagating reap error.
+            let _ = unsafe { cancel_and_reap_tagged(router, fd, urb_ptr, tag) };
+            return Err(err);
+        }
+
+        if let Some(completion) = router.take_completion(tag) {
+            return Ok(completion);
+        }
+
+        let now = Instant::now();
+        if shutdown.load(Ordering::Relaxed)
+            || worker_stop.load(Ordering::Relaxed)
+            || now >= deadline
+        {
+            // SAFETY: Caller guarantees `fd` and `urb_ptr` remain valid and submitted with `tag`.
+            return unsafe { cancel_and_reap_tagged(router, fd, urb_ptr, tag) };
+        }
+
+        let slice_ms = i32::try_from(deadline.saturating_duration_since(now).as_millis())
+            .unwrap_or(URB_POLL_SLICE_MS)
+            .clamp(1, URB_POLL_SLICE_MS);
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLOUT | libc::POLLERR | libc::POLLHUP,
+            revents: 0,
+        };
         // SAFETY: `pfd` points to a valid single `libc::pollfd` for the duration of `poll`.
-        let poll_rc = unsafe { libc::poll(&raw mut pfd, 1, BULK_IN_TIMEOUT_MS as libc::c_int) };
+        let poll_rc = unsafe { libc::poll(&raw mut pfd, 1, slice_ms) };
         if poll_rc < 0 {
             let err = std::io::Error::last_os_error();
             if err.raw_os_error() == Some(libc::EINTR) {
                 continue;
             }
             // SAFETY: Ensure submitted URB is discarded and reaped before propagating error.
-            let _ = unsafe { discard_and_reap_urb(fd, urb_ptr) };
+            let _ = unsafe { cancel_and_reap_tagged(router, fd, urb_ptr, tag) };
             return Err(err);
         }
 
-        if poll_rc == 0 {
-            // Timeout: flush partial exact-512B/1024B-multiple chunks received before idle.
-            // SAFETY: Caller guarantees `fd` and `urb_ptr` remain valid and submitted.
-            let reaped = unsafe { discard_and_reap_urb(fd, urb_ptr)? };
-            // SAFETY: `reaped` was returned by `USBDEVFS_REAPURB`, returning ownership to us.
-            let (status, actual_length, buffer_length) = unsafe {
-                (
-                    (*reaped).status,
-                    (*reaped).actual_length,
-                    (*reaped).buffer_length,
-                )
-            };
-            return Ok(classify_reaped_urb(
-                status,
-                actual_length,
-                usize::try_from(buffer_length).unwrap_or(0),
-            ));
-        }
-
-        // SAFETY: `fd` is an open `usbdevfs` file descriptor.
-        match unsafe { reap_urb_ndelay(fd) } {
-            Ok(Some(reaped)) => {
-                if reaped != urb_ptr {
-                    warn!("Reaped unexpected URB pointer on usbdevfs fd");
-                    continue;
-                }
-                // SAFETY: `reaped` was returned by `USBDEVFS_REAPURBNDELAY`, returning ownership to us.
-                let (status, actual_length, buffer_length) = unsafe {
-                    (
-                        (*reaped).status,
-                        (*reaped).actual_length,
-                        (*reaped).buffer_length,
-                    )
-                };
-                return Ok(classify_reaped_urb(
-                    status,
-                    actual_length,
-                    usize::try_from(buffer_length).unwrap_or(0),
-                ));
+        if poll_rc > 0 && (pfd.revents & (libc::POLLERR | libc::POLLHUP)) != 0 {
+            // SAFETY: `fd` is open; drain any completed URB before cancelling on hangup/error.
+            let _ = unsafe { router.drain_ready(fd) };
+            if let Some(completion) = router.take_completion(tag) {
+                return Ok(completion);
             }
-            Ok(None) => {
-                if (pfd.revents & (libc::POLLERR | libc::POLLHUP)) != 0 {
-                    // SAFETY: Ensure submitted URB is discarded and reaped on hangup/error.
-                    let reaped = unsafe { discard_and_reap_urb(fd, urb_ptr)? };
-                    // SAFETY: `reaped` was returned by `USBDEVFS_REAPURB`, returning ownership to us.
-                    let (status, actual_length, buffer_length) = unsafe {
-                        (
-                            (*reaped).status,
-                            (*reaped).actual_length,
-                            (*reaped).buffer_length,
-                        )
-                    };
-                    return Ok(classify_reaped_urb(
-                        status,
-                        actual_length,
-                        usize::try_from(buffer_length).unwrap_or(0),
-                    ));
-                }
-            }
-            Err(err) => {
-                // SAFETY: Best-effort cleanup of submitted URB before propagating reap error.
-                let _ = unsafe { discard_and_reap_urb(fd, urb_ptr) };
-                return Err(err);
-            }
+            // SAFETY: Caller guarantees `fd` and `urb_ptr` remain valid and submitted with `tag`.
+            return unsafe { cancel_and_reap_tagged(router, fd, urb_ptr, tag) };
         }
     }
-}
-
-fn usbdevfs_bulk_out(
-    fd: RawFd,
-    ep: u8,
-    data: &[u8],
-    timeout_ms: u32,
-) -> Result<usize, std::io::Error> {
-    if (ep & 0x80) != 0 {
-        return Err(std::io::Error::new(
-            ErrorKind::InvalidInput,
-            "bulk OUT transfer requires OUT endpoint address (bit 7 clear)",
-        ));
-    }
-    let len = u32::try_from(data.len()).map_err(|_| {
-        std::io::Error::new(ErrorKind::InvalidInput, "bulk OUT slice exceeds u32::MAX")
-    })?;
-    let data_ptr = if data.is_empty() {
-        std::ptr::null_mut()
-    } else {
-        data.as_ptr().cast_mut().cast::<libc::c_void>()
-    };
-
-    // SAFETY: `fd` is an open `usbdevfs` fd, `ep` has bit 7 clear (OUT) so the kernel only
-    // reads `len` bytes from `data` while `data` remains borrowed.
-    unsafe { usbdevfs_bulk_raw(fd, ep, len, data_ptr, timeout_ms) }
 }
 
 // ---------------------------------------------------------------------------
@@ -2067,35 +2261,9 @@ mod tests {
     }
 
     #[test]
-    fn bulk_out_error_classification_and_retry_shutdown() {
-        assert_eq!(
-            classify_bulk_out_error(&std::io::Error::from_raw_os_error(libc::ETIMEDOUT)),
-            BulkOutErrorKind::Retryable
-        );
-        assert_eq!(
-            classify_bulk_out_error(&std::io::Error::from_raw_os_error(libc::EAGAIN)),
-            BulkOutErrorKind::Retryable
-        );
-        assert_eq!(
-            classify_bulk_out_error(&std::io::Error::from_raw_os_error(libc::EINTR)),
-            BulkOutErrorKind::Retryable
-        );
-        assert_eq!(
-            classify_bulk_out_error(&std::io::Error::from_raw_os_error(libc::ENODEV)),
-            BulkOutErrorKind::Fatal
-        );
-        assert_eq!(
-            classify_bulk_out_error(&std::io::Error::from_raw_os_error(libc::ESHUTDOWN)),
-            BulkOutErrorKind::Fatal
-        );
-        assert_eq!(
-            classify_bulk_out_error(&std::io::Error::from_raw_os_error(libc::EPIPE)),
-            BulkOutErrorKind::Fatal
-        );
-
+    fn bulk_out_urb_completion_advances_partial_bytes_without_replay() {
         const { assert!(BULK_OUT_TIMEOUT_MS <= 500) };
 
-        // Retries transient ETIMEDOUT/EAGAIN/EINTR and sends remaining tail.
         let shutdown = AtomicBool::new(false);
         let worker_stop = AtomicBool::new(false);
         let payload = b"hello aoa";
@@ -2104,27 +2272,32 @@ mod tests {
         let res = write_bulk_out_chunked_with(payload, &shutdown, &worker_stop, |slice| {
             attempt += 1;
             match attempt {
-                1 => Err(std::io::Error::from_raw_os_error(libc::ETIMEDOUT)),
-                2 => Err(std::io::Error::from_raw_os_error(libc::EAGAIN)),
-                3 => {
+                // Timeout before any bytes transferred: retry whole unsent slice.
+                1 => Ok(UrbCompletion::Continue { bytes: 0 }),
+                // Partial transfer before timeout: advance by exact `actual_length` (5) without replay.
+                2 => {
                     received.extend_from_slice(&slice[..5]);
-                    Ok(5)
+                    Ok(UrbCompletion::Continue { bytes: 5 })
                 }
-                4 => Err(std::io::Error::from_raw_os_error(libc::EINTR)),
+                // Next retry receives only the unsent tail (" aoa").
                 _ => {
                     received.extend_from_slice(slice);
-                    Ok(slice.len())
+                    Ok(UrbCompletion::Continue { bytes: slice.len() })
                 }
             }
         });
-        assert!(res.is_ok(), "retryable errors should recover: {res:?}");
+        assert!(res.is_ok(), "transient zero/partial URB completions should recover: {res:?}");
         assert_eq!(received, payload);
+        assert_eq!(attempt, 3);
 
-        // Fatal error aborts immediately without retrying.
+        // Fatal URB error aborts immediately without retrying.
         let mut fatal_attempts = 0usize;
         let fatal_res = write_bulk_out_chunked_with(payload, &shutdown, &worker_stop, |_| {
             fatal_attempts += 1;
-            Err(std::io::Error::from_raw_os_error(libc::ENODEV))
+            Ok(UrbCompletion::Fatal {
+                bytes: 0,
+                os_error: libc::ENODEV,
+            })
         });
         assert!(fatal_res.is_err());
         assert_eq!(fatal_attempts, 1);
@@ -2136,10 +2309,83 @@ mod tests {
             if stop_attempts == 2 {
                 worker_stop.store(true, Ordering::Relaxed);
             }
-            Err(std::io::Error::from_raw_os_error(libc::ETIMEDOUT))
+            Ok(UrbCompletion::Continue { bytes: 0 })
         });
         assert!(stop_res.is_err());
         assert_eq!(stop_attempts, 2);
+    }
+
+    #[test]
+    fn urb_reap_router_separates_rx_and_tx_tags() {
+        let router = UrbReapRouter::new();
+        router.record_completion(URB_TAG_TX, UrbCompletion::Continue { bytes: 64 });
+        router.record_completion(
+            URB_TAG_RX,
+            UrbCompletion::Fatal {
+                bytes: 12,
+                os_error: libc::ENODEV,
+            },
+        );
+
+        assert_eq!(
+            router.take_completion(URB_TAG_RX),
+            Some(UrbCompletion::Fatal {
+                bytes: 12,
+                os_error: libc::ENODEV,
+            })
+        );
+        assert_eq!(router.take_completion(URB_TAG_RX), None);
+        assert_eq!(
+            router.take_completion(URB_TAG_TX),
+            Some(UrbCompletion::Continue { bytes: 64 })
+        );
+        assert_eq!(router.take_completion(URB_TAG_TX), None);
+    }
+
+    #[test]
+    fn aoa_stream_handle_drop_stops_unless_detached() {
+        let (a, _b) = StdUnixStream::pair().expect("unix stream pair");
+        let stop_on_drop = Arc::new(AtomicBool::new(false));
+        let handle = AoaStreamHandle {
+            worker_stop: Arc::clone(&stop_on_drop),
+            cleanup_stream: Some(a),
+            rx_thread: None,
+            tx_thread: None,
+        };
+        drop(handle);
+        assert!(stop_on_drop.load(Ordering::Relaxed));
+
+        let (c, _d) = StdUnixStream::pair().expect("unix stream pair 2");
+        let keep_running = Arc::new(AtomicBool::new(false));
+        let detached = AoaStreamHandle {
+            worker_stop: Arc::clone(&keep_running),
+            cleanup_stream: Some(c),
+            rx_thread: None,
+            tx_thread: None,
+        };
+        detached.detach();
+        assert!(!keep_running.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn wait_for_active_aoa_workers_waits_for_guard_drop_and_honors_shutdown() {
+        let guard = AoaWorkerGuard::new();
+        let drop_thread = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(40));
+            drop(guard);
+        });
+        let shutdown = AtomicBool::new(false);
+        let start = Instant::now();
+        wait_for_active_aoa_workers(&shutdown, Duration::from_millis(500));
+        assert!(start.elapsed() >= Duration::from_millis(30));
+        let _ = drop_thread.join();
+
+        let guard2 = AoaWorkerGuard::new();
+        let preset_shutdown = AtomicBool::new(true);
+        let start2 = Instant::now();
+        wait_for_active_aoa_workers(&preset_shutdown, Duration::from_millis(500));
+        assert!(start2.elapsed() < Duration::from_millis(50));
+        drop(guard2);
     }
 
     #[test]

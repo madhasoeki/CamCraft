@@ -107,9 +107,11 @@ class AudioStreamEngineTest {
             val allowExit = CountDownLatch(1)
         }
 
+        val stopStarted = CountDownLatch(1)
         val coordinator = AudioLifecycleCoordinator<FakeRecord>(
             stopResource = {
                 it.stopped = true
+                stopStarted.countDown()
                 it.allowExit.countDown()
             },
             releaseResource = {
@@ -143,10 +145,8 @@ class AudioStreamEngineTest {
         assertTrue(firstWorkerStarted.await(1, TimeUnit.SECONDS))
 
         // Rapid stop() + concurrent start() must wait until record 1 is stopped, joined, and released.
-        val stopStarted = CountDownLatch(1)
         val startDone = CountDownLatch(1)
         val stopThread = Thread {
-            stopStarted.countDown()
             coordinator.stop()
         }
         val startThread = Thread {
@@ -233,5 +233,59 @@ class AudioStreamEngineTest {
         assertFalse(coordinator.stop())
         assertEquals(1, stopCalls.get())
         assertEquals(1, releaseCalls.get())
+    }
+
+    @Test
+    fun lifecycleCoordinatorCleansUpOnUnexpectedWorkerExitAndAllowsRestart() {
+        val stopCalls = AtomicInteger(0)
+        val releaseCalls = AtomicInteger(0)
+        val createdCount = AtomicInteger(0)
+        val firstWorkerExited = CountDownLatch(1)
+        val secondWorkerStarted = CountDownLatch(1)
+        val secondAllowExit = CountDownLatch(1)
+
+        val coordinator = AudioLifecycleCoordinator<Int>(
+            stopResource = {
+                stopCalls.incrementAndGet()
+                if (it == 2) secondAllowExit.countDown()
+            },
+            releaseResource = { releaseCalls.incrementAndGet() },
+        )
+
+        // Worker 1 aborts spontaneously (e.g., AudioRecord.read < 0) without stop() being called.
+        assertTrue(
+            coordinator.start(
+                createAndStart = { createdCount.incrementAndGet() },
+                spawnWorker = { rec ->
+                    Thread {
+                        coordinator.onWorkerExit(rec)
+                        firstWorkerExited.countDown()
+                    }.apply { start() }
+                },
+            ),
+        )
+        assertTrue(firstWorkerExited.await(1, TimeUnit.SECONDS))
+        assertFalse(coordinator.isActive)
+        assertEquals(1, stopCalls.get())
+        assertEquals(1, releaseCalls.get())
+
+        // Subsequent start() must succeed cleanly and start worker 2.
+        assertTrue(
+            coordinator.start(
+                createAndStart = { createdCount.incrementAndGet() },
+                spawnWorker = { rec ->
+                    Thread {
+                        secondWorkerStarted.countDown()
+                        secondAllowExit.await(1, TimeUnit.SECONDS)
+                        coordinator.onWorkerExit(rec)
+                    }.apply { start() }
+                },
+            ),
+        )
+        assertTrue(secondWorkerStarted.await(1, TimeUnit.SECONDS))
+        assertTrue(coordinator.stop())
+        assertFalse(coordinator.isActive)
+        assertEquals(2, stopCalls.get())
+        assertEquals(2, releaseCalls.get())
     }
 }

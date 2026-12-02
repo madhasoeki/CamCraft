@@ -778,37 +778,80 @@ fn read_pod_u32(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_ne_bytes(arr))
 }
 
-/// Parses `SPA_FORMAT_VIDEO_FORMAT` (`Id`) from a serialized `SPA_TYPE_OBJECT_FORMAT` pod.
+/// Parses `SPA_FORMAT_VIDEO_FORMAT` (`Id`) and `SPA_FORMAT_VIDEO_SIZE` (`Rectangle`) from a
+/// serialized `SPA_TYPE_OBJECT_Format` pod.
 #[must_use]
-pub fn parse_video_format_from_pod(pod_bytes: &[u8]) -> Option<u32> {
+pub fn parse_video_format_and_size_from_pod(
+    pod_bytes: &[u8],
+) -> (Option<u32>, Option<(u32, u32)>) {
     if pod_bytes.len() < 16 {
-        return None;
+        return (None, None);
     }
-    let pod_size = read_pod_u32(pod_bytes, 0)? as usize;
-    let pod_type = read_pod_u32(pod_bytes, 4)?;
-    let obj_type = read_pod_u32(pod_bytes, 8)?;
+    let Some(pod_size) = read_pod_u32(pod_bytes, 0).map(|s| s as usize) else {
+        return (None, None);
+    };
+    let Some(pod_type) = read_pod_u32(pod_bytes, 4) else {
+        return (None, None);
+    };
+    let Some(obj_type) = read_pod_u32(pod_bytes, 8) else {
+        return (None, None);
+    };
     if pod_type != SPA_TYPE_OBJECT || obj_type != SPA_TYPE_OBJECT_FORMAT || pod_size < 8 {
-        return None;
+        return (None, None);
     }
 
-    let total_end = 8usize.checked_add(pod_size)?.min(pod_bytes.len());
+    let Some(total_end) = 8usize.checked_add(pod_size).map(|end| end.min(pod_bytes.len())) else {
+        return (None, None);
+    };
+    let mut format = None;
+    let mut size = None;
     let mut offset = 16usize;
-    while offset.checked_add(16)? <= total_end {
-        let key = read_pod_u32(pod_bytes, offset)?;
-        let val_size = read_pod_u32(pod_bytes, offset + 8)? as usize;
-        let val_type = read_pod_u32(pod_bytes, offset + 12)?;
-        let prop_end = offset.checked_add(16)?.checked_add(val_size)?;
+    while offset.checked_add(16).is_some_and(|end| end <= total_end) {
+        let Some(key) = read_pod_u32(pod_bytes, offset) else {
+            break;
+        };
+        let Some(val_size) = read_pod_u32(pod_bytes, offset + 8).map(|s| s as usize) else {
+            break;
+        };
+        let Some(val_type) = read_pod_u32(pod_bytes, offset + 12) else {
+            break;
+        };
+        let Some(prop_end) = offset.checked_add(16).and_then(|o| o.checked_add(val_size)) else {
+            break;
+        };
         if prop_end > total_end {
-            return None;
+            break;
         }
         if key == SPA_FORMAT_VIDEO_FORMAT && val_type == SPA_TYPE_ID && val_size >= 4 {
-            return read_pod_u32(pod_bytes, offset + 16);
+            format = read_pod_u32(pod_bytes, offset + 16);
+        } else if key == SPA_FORMAT_VIDEO_SIZE
+            && val_type == SPA_TYPE_RECTANGLE
+            && val_size >= 8
+            && let (Some(w), Some(h)) = (
+                read_pod_u32(pod_bytes, offset + 16),
+                read_pod_u32(pod_bytes, offset + 20),
+            )
+        {
+            size = Some((w, h));
         }
-        let prop_total = 16usize.checked_add(val_size)?;
-        let padded_total = prop_total.checked_add(7)? & !7usize;
-        offset = offset.checked_add(padded_total)?;
+        let Some(prop_total) = 16usize.checked_add(val_size) else {
+            break;
+        };
+        let Some(padded_total) = prop_total.checked_add(7).map(|p| p & !7usize) else {
+            break;
+        };
+        let Some(next_offset) = offset.checked_add(padded_total) else {
+            break;
+        };
+        offset = next_offset;
     }
-    None
+    (format, size)
+}
+
+/// Parses `SPA_FORMAT_VIDEO_FORMAT` (`Id`) from a serialized `SPA_TYPE_OBJECT_Format` pod.
+#[must_use]
+pub fn parse_video_format_from_pod(pod_bytes: &[u8]) -> Option<u32> {
+    parse_video_format_and_size_from_pod(pod_bytes).0
 }
 
 /// Converts a contiguous planar `YUV420P` frame directly into packed `YUY2` (`YUYV`) bytes.
@@ -934,9 +977,22 @@ struct SharedState {
     state: AtomicI32,
     width: AtomicU32,
     height: AtomicU32,
+    allocated_width: AtomicU32,
+    allocated_height: AtomicU32,
     negotiated_format: AtomicU32,
     renegotiating: AtomicBool,
     latest_frame: Mutex<LatestFrame>,
+}
+
+fn should_clear_renegotiating_on_param_changed(
+    negotiated_size: Option<(u32, u32)>,
+    target_dims: (u32, u32),
+    allocated_dims: (u32, u32),
+) -> bool {
+    target_dims.0 > 0
+        && target_dims.1 > 0
+        && negotiated_size == Some(target_dims)
+        && allocated_dims == target_dims
 }
 
 #[derive(Clone, Copy)]
@@ -1138,11 +1194,14 @@ unsafe extern "C" fn on_param_changed(data: *mut c_void, id: u32, param: *const 
 
     // SAFETY: `param` is non-null when `id == SPA_PARAM_FORMAT`, starting with an 8-byte `SpaPod`.
     let pod_size = unsafe { (*param).size } as usize;
+    let mut negotiated_size = None;
     if (8..=64 * 1024).contains(&pod_size) {
         let total_len = 8usize.saturating_add(pod_size);
         // SAFETY: PipeWire guarantees `param` points to `8 + pod.size` readable bytes.
         let pod_bytes = unsafe { std::slice::from_raw_parts(param.cast::<u8>(), total_len) };
-        if let Some(fmt) = parse_video_format_from_pod(pod_bytes)
+        let (fmt_opt, size_opt) = parse_video_format_and_size_from_pod(pod_bytes);
+        negotiated_size = size_opt;
+        if let Some(fmt) = fmt_opt
             && SUPPORTED_VIDEO_FORMATS.contains(&fmt)
         {
             shared.negotiated_format.store(fmt, Ordering::Release);
@@ -1167,6 +1226,25 @@ unsafe extern "C" fn on_param_changed(data: *mut c_void, id: u32, param: *const 
             rc,
             negotiated_format, width, height, "pw_stream_update_params(SPA_PARAM_Buffers) failed"
         );
+        return;
+    }
+
+    let alloc_dims = (
+        shared.allocated_width.load(Ordering::Acquire),
+        shared.allocated_height.load(Ordering::Acquire),
+    );
+    if should_clear_renegotiating_on_param_changed(negotiated_size, (width, height), alloc_dims) {
+        let was_renegotiating = shared.renegotiating.swap(false, Ordering::AcqRel);
+        if was_renegotiating && shared.state.load(Ordering::Acquire) == PW_STREAM_STATE_STREAMING {
+            // SAFETY: `stream` is valid and callback runs inside PipeWire's thread loop.
+            let trig_rc = unsafe { (shared.api.pw_stream_trigger_process)(stream) };
+            if trig_rc < 0 {
+                debug!(
+                    rc = trig_rc,
+                    "pw_stream_trigger_process after param_changed returned non-zero"
+                );
+            }
+        }
     }
 }
 
@@ -1184,7 +1262,22 @@ unsafe extern "C" fn on_add_buffer(data: *mut c_void, buffer: *mut PwBuffer) {
     };
     // SAFETY: `buffer` is a valid non-null `PwBuffer` supplied by PipeWire's `add_buffer` event.
     if unsafe { pw_buffer_has_capacity(buffer, req_size) } {
-        shared.renegotiating.store(false, Ordering::Release);
+        shared.allocated_width.store(width, Ordering::Release);
+        shared.allocated_height.store(height, Ordering::Release);
+        let was_renegotiating = shared.renegotiating.swap(false, Ordering::AcqRel);
+        if was_renegotiating && shared.state.load(Ordering::Acquire) == PW_STREAM_STATE_STREAMING {
+            let stream = shared.stream.load(Ordering::Acquire);
+            if !stream.is_null() {
+                // SAFETY: `stream` is valid and `on_add_buffer` runs inside PipeWire's thread loop.
+                let rc = unsafe { (shared.api.pw_stream_trigger_process)(stream) };
+                if rc < 0 {
+                    debug!(
+                        rc,
+                        "pw_stream_trigger_process after add_buffer returned non-zero"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -1525,6 +1618,8 @@ impl VirtualCameraSink for PipeWireCameraSink {
             state: AtomicI32::new(PW_STREAM_STATE_UNCONNECTED),
             width: AtomicU32::new(DEFAULT_WIDTH),
             height: AtomicU32::new(DEFAULT_HEIGHT),
+            allocated_width: AtomicU32::new(0),
+            allocated_height: AtomicU32::new(0),
             negotiated_format: AtomicU32::new(SPA_VIDEO_FORMAT_YUY2),
             renegotiating: AtomicBool::new(false),
             latest_frame: Mutex::new(LatestFrame {
@@ -2212,5 +2307,28 @@ mod tests {
             assert!(pw_buffer_has_capacity(&raw mut pw_buf, 64));
             assert!(!pw_buffer_has_capacity(&raw mut pw_buf, 65));
         }
+
+        // Verify `parse_video_format_and_size_from_pod` extracts both format ID and rectangle size,
+        // and `should_clear_renegotiating_on_param_changed` handles A -> B -> A bounce safely.
+        let pod = build_video_enum_format_pod_for_format(SPA_VIDEO_FORMAT_I420, 1920, 1080, 60);
+        assert_eq!(
+            parse_video_format_and_size_from_pod(pod.as_bytes()),
+            (Some(SPA_VIDEO_FORMAT_I420), Some((1920, 1080)))
+        );
+        assert!(should_clear_renegotiating_on_param_changed(
+            Some((1920, 1080)),
+            (1920, 1080),
+            (1920, 1080),
+        ));
+        assert!(!should_clear_renegotiating_on_param_changed(
+            Some((1280, 720)),
+            (1280, 720),
+            (1920, 1080),
+        ));
+        assert!(!should_clear_renegotiating_on_param_changed(
+            None,
+            (1920, 1080),
+            (1920, 1080),
+        ));
     }
 }

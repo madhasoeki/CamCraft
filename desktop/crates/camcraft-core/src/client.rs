@@ -439,14 +439,18 @@ async fn run_client_loop_inner(
         interface = ?config.interface,
         "Connecting to CamCraft Android sender"
     );
-    let stream = tokio::select! {
+    let dial_res = tokio::select! {
         res = connect_tcp(
             &config.endpoint,
             config.interface.as_deref(),
             CONNECT_TIMEOUT,
-        ) => res?,
+        ) => res,
         () = wait_for_shutdown(&shutdown) => return Ok(()),
     };
+    if shutdown.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let stream = dial_res?;
     stream.set_nodelay(true)?;
     info!(endpoint = %config.endpoint, "TCP connection established (TCP_NODELAY enabled)");
 
@@ -528,8 +532,9 @@ where
     // Session-scoped stop flag so a single connection drop does not mutate caller's `shutdown`.
     let session_stop = Arc::new(AtomicBool::new(false));
 
-    // Outbound packet channel
+    // Outbound packet channels: bounded priority channel for HeartbeatPong replies plus main command queue.
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<Packet>(32);
+    let (pong_tx, mut pong_rx) = mpsc::channel::<Packet>(4);
     let sender_handle = ClientSender { tx: cmd_tx.clone() };
     let _ = event_tx
         .send(ClientEvent::Connected(sender_handle.clone()))
@@ -541,20 +546,23 @@ where
     let writer_task = tokio::spawn(async move {
         let mut encode_buf = BytesMut::with_capacity(1024);
         while !shutdown_writer.load(Ordering::Relaxed) && !stop_writer.load(Ordering::Relaxed) {
-            match cmd_rx.recv().await {
-                Some(packet) => {
-                    encode_buf.clear();
-                    packet.encode(&mut encode_buf);
-                    if let Err(e) = writer.write_all(&encode_buf).await {
-                        error!(error = %e, "Failed to write packet to network socket");
-                        break;
-                    }
-                    if let Err(e) = writer.flush().await {
-                        error!(error = %e, "Failed to flush network socket");
-                        break;
-                    }
-                }
-                None => break,
+            let next_pkt = tokio::select! {
+                biased;
+                Some(p) = pong_rx.recv() => Some(p),
+                p = cmd_rx.recv() => p,
+            };
+            let Some(packet) = next_pkt else {
+                break;
+            };
+            encode_buf.clear();
+            packet.encode(&mut encode_buf);
+            if let Err(e) = writer.write_all(&encode_buf).await {
+                error!(error = %e, "Failed to write packet to network socket");
+                break;
+            }
+            if let Err(e) = writer.flush().await {
+                error!(error = %e, "Failed to flush network socket");
+                break;
             }
         }
     });
@@ -666,10 +674,15 @@ where
                         debug!(rtt_ms = %format!("{:.2}", last_rtt_ms), "Received HEARTBEAT_PONG (0xFF)");
                     }
                     PacketType::HeartbeatPing => {
-                        // In case remote also sends pings, respond with pong without blocking
-                        // the receiver loop if outbound writes are stalled.
+                        // Respond via dedicated bounded reply path without blocking the receiver
+                        // loop if outbound writes are stalled or the main command queue is full.
                         let pong = Packet::heartbeat_pong(packet.header.pts_us);
-                        let _ = cmd_tx.try_send(pong);
+                        if let Err(err) = pong_tx.try_send(pong) {
+                            debug!(
+                                error = %err,
+                                "Dropped HEARTBEAT_PONG because pong reply queue is full"
+                            );
+                        }
                     }
                     PacketType::VideoFrame => {
                         let payload_len = packet.payload.len();
@@ -1287,14 +1300,29 @@ mod tests {
                 .expect("send_ping error");
         }
 
-        // Send HeartbeatPing from peer while outbound channel is completely full.
-        let mut ping_bytes = BytesMut::new();
-        Packet::heartbeat_ping(12345).encode(&mut ping_bytes);
+        // Send 5 HeartbeatPings (exceeding pong_tx capacity 4) followed by VideoConfig while
+        // cmd_tx is full and writer is stalled, then wait for ClientEvent::VideoConfig to prove
+        // the receiver processed all pings without blocking before triggering shutdown.
+        let mut inbound_bytes = BytesMut::new();
+        for seq in 0u64..5 {
+            Packet::heartbeat_ping(12345 + seq).encode(&mut inbound_bytes);
+        }
+        Packet::video_config(999, Bytes::from_static(&[0, 0, 0, 1, 0x67]))
+            .encode(&mut inbound_bytes);
         peer_writer
-            .write_all(&ping_bytes)
+            .write_all(&inbound_bytes)
             .await
-            .expect("write ping");
-        peer_writer.flush().await.expect("flush ping");
+            .expect("write pings and config");
+        peer_writer.flush().await.expect("flush pings and config");
+
+        let config_ev = tokio::time::timeout(Duration::from_secs(1), event_rx.recv())
+            .await
+            .expect("receiver must process pings and deliver subsequent VideoConfig event")
+            .expect("event channel closed");
+        assert!(
+            matches!(config_ev, ClientEvent::VideoConfig { .. }),
+            "expected ClientEvent::VideoConfig after pings, got {config_ev:?}"
+        );
 
         // Receiver loop must stay responsive and honor shutdown without deadlocking on cmd_tx.
         shutdown.store(true, Ordering::Relaxed);
@@ -1338,6 +1366,8 @@ mod tests {
         for _ in 0..33 {
             sender_2.send_ping().await.expect("fill cmd_tx 2");
         }
+        let mut ping_bytes = BytesMut::new();
+        Packet::heartbeat_ping(12345).encode(&mut ping_bytes);
         peer_writer_2
             .write_all(&ping_bytes)
             .await
@@ -1349,5 +1379,153 @@ mod tests {
             .expect("read_timeout must not hang when cmd_tx full")
             .expect("client_task_2 join");
         assert!(matches!(res_2, Err(ClientError::HeartbeatTimeout(_))));
+    }
+
+    #[tokio::test]
+    async fn heartbeat_pong_delivered_when_cmd_tx_full_and_writer_resumes() {
+        use std::pin::Pin;
+        use std::sync::Mutex;
+        use std::task::{Context, Poll, Waker};
+
+        struct GatedWriter {
+            unblocked: Arc<AtomicBool>,
+            waker: Arc<Mutex<Option<Waker>>>,
+            inner: tokio::io::DuplexStream,
+        }
+
+        impl AsyncWrite for GatedWriter {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<Result<usize, std::io::Error>> {
+                if !self.unblocked.load(Ordering::Acquire) {
+                    *self.waker.lock().expect("lock waker") = Some(cx.waker().clone());
+                    if !self.unblocked.load(Ordering::Acquire) {
+                        return Poll::Pending;
+                    }
+                }
+                Pin::new(&mut self.inner).poll_write(cx, buf)
+            }
+
+            fn poll_flush(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<Result<(), std::io::Error>> {
+                if !self.unblocked.load(Ordering::Acquire) {
+                    *self.waker.lock().expect("lock waker") = Some(cx.waker().clone());
+                    if !self.unblocked.load(Ordering::Acquire) {
+                        return Poll::Pending;
+                    }
+                }
+                Pin::new(&mut self.inner).poll_flush(cx)
+            }
+
+            fn poll_shutdown(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<Result<(), std::io::Error>> {
+                Pin::new(&mut self.inner).poll_shutdown(cx)
+            }
+        }
+
+        let (client_reader, mut peer_writer) = tokio::io::duplex(4096);
+        let (writer_half, mut peer_reader) = tokio::io::duplex(8192);
+        let unblocked = Arc::new(AtomicBool::new(false));
+        let waker = Arc::new(Mutex::new(None::<Waker>));
+        let gated = GatedWriter {
+            unblocked: unblocked.clone(),
+            waker: waker.clone(),
+            inner: writer_half,
+        };
+
+        let config = ClientConfig {
+            endpoint: "127.0.0.1:9876".to_owned(),
+            interface: None,
+            ping_interval: Duration::from_secs(60),
+            read_timeout: Duration::from_secs(5),
+            read_buffer_capacity: 4096,
+        };
+        let (event_tx, mut event_rx) = mpsc::channel(32);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let loop_shutdown = shutdown.clone();
+
+        let client_task = tokio::spawn(async move {
+            run_client_stream_loop(
+                client_reader,
+                gated,
+                &config,
+                event_tx,
+                loop_shutdown,
+                None,
+                true,
+            )
+            .await
+        });
+
+        let sender = match tokio::time::timeout(Duration::from_secs(1), event_rx.recv())
+            .await
+            .expect("connected event timeout")
+            .expect("connected event closed")
+        {
+            ClientEvent::Connected(s) => s,
+            other => panic!("expected Connected, got {other:?}"),
+        };
+
+        // Block writer on 1st item and saturate cmd_tx (32 more items).
+        for _ in 0..33 {
+            tokio::time::timeout(Duration::from_millis(200), sender.send_ping())
+                .await
+                .expect("send_ping fill timeout")
+                .expect("send_ping error");
+        }
+
+        let mut inbound = BytesMut::new();
+        Packet::heartbeat_ping(77_777).encode(&mut inbound);
+        Packet::video_config(1, Bytes::from_static(&[0, 0, 0, 1, 0x67])).encode(&mut inbound);
+        peer_writer.write_all(&inbound).await.expect("write ping");
+        peer_writer.flush().await.expect("flush ping");
+
+        // Wait until receiver processed the ping + following VideoConfig before unblocking writer.
+        let ev = tokio::time::timeout(Duration::from_secs(1), event_rx.recv())
+            .await
+            .expect("VideoConfig timeout")
+            .expect("event_rx closed");
+        assert!(matches!(ev, ClientEvent::VideoConfig { .. }));
+
+        unblocked.store(true, Ordering::Release);
+        if let Some(w) = waker.lock().expect("lock waker").take() {
+            w.wake();
+        }
+
+        // Read packets from peer_reader until we observe the echoed PONG(77_777).
+        let mut read_buf = BytesMut::with_capacity(4096);
+        let mut found_pong = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline && !found_pong {
+            let mut tmp = [0u8; 1024];
+            let n = tokio::time::timeout(Duration::from_millis(500), peer_reader.read(&mut tmp))
+                .await
+                .expect("peer_reader timeout")
+                .expect("peer_reader error");
+            assert!(n > 0, "peer_reader closed before receiving PONG");
+            read_buf.extend_from_slice(&tmp[..n]);
+            while let Some(pkt) = Packet::decode(&mut read_buf).expect("decode packet") {
+                if pkt.header.packet_type == PacketType::HeartbeatPong
+                    && pkt.header.pts_us == 77_777
+                {
+                    found_pong = true;
+                    break;
+                }
+            }
+        }
+        assert!(found_pong, "HeartbeatPong(77777) must not be dropped when cmd_tx is full");
+
+        shutdown.store(true, Ordering::Relaxed);
+        let res = tokio::time::timeout(Duration::from_secs(1), client_task)
+            .await
+            .expect("client_task shutdown timeout")
+            .expect("client_task join");
+        assert!(res.is_ok());
     }
 }

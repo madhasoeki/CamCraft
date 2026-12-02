@@ -1,5 +1,7 @@
 package org.artcraft.camcraft.update
 
+import java.io.File
+import java.io.IOException
 import java.util.concurrent.CyclicBarrier
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -325,5 +327,69 @@ class AppUpdaterTest {
         val resolved = withTimeout(2_000) { state.first { it is UpdateUiState.UpToDate } }
         assertEquals(3, calls.get())
         assertEquals(UpdateUiState.UpToDate, resolved)
+    }
+
+    @Test
+    fun updateCheckCoordinatorDoesNotOverwriteActiveDownloadOrInstallStateOnCompletion() = runBlocking {
+        val sampleRelease = ReleaseUpdateInfo(
+            tagName = "v0.1.0",
+            version = "0.1.0",
+            releaseNotes = "Notes",
+            htmlUrl = "https://github.com/madhasoeki/CamCraft/releases/tag/v0.1.0",
+            assetName = "camcraft-android-v0.1.0.apk",
+            downloadUrl = "https://example.com/camcraft-android-v0.1.0.apk",
+            assetSize = 1024L,
+            checksumsUrl = null,
+        )
+        val dummyApk = File("build/tmp/dummy-test.apk")
+        val protectedStates = listOf(
+            UpdateUiState.Downloading(
+                version = "0.1.0",
+                progress = 0.5f,
+                downloadedBytes = 512L,
+                totalBytes = 1024L,
+            ),
+            UpdateUiState.ReadyToInstall(release = sampleRelease, apkFile = dummyApk),
+            UpdateUiState.NeedsInstallPermission(release = sampleRelease, apkFile = dummyApk),
+        )
+        val completionOutcomes: List<() -> UpdateCheckResult> = listOf(
+            { UpdateCheckResult.UpdateAvailable(sampleRelease) },
+            { UpdateCheckResult.UpToDate("0.0.3", "0.0.3") },
+            { throw IOException("network error") },
+        )
+
+        for (protectedState in protectedStates) {
+            for (outcome in completionOutcomes) {
+                val state = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
+                val entered = CompletableDeferred<Unit>()
+                val gate = CompletableDeferred<Unit>()
+                val testScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                try {
+                    val coordinator = UpdateCheckCoordinator(
+                        stateFlow = state,
+                        scope = testScope,
+                        performCheck = {
+                            entered.complete(Unit)
+                            gate.await()
+                            outcome()
+                        },
+                    )
+                    coordinator.check(silent = true)
+                    withTimeout(2_000) { entered.await() }
+
+                    state.value = protectedState
+                    gate.complete(Unit)
+
+                    withTimeout(2_000) {
+                        while (coordinator.isCheckInFlight) {
+                            delay(2)
+                        }
+                    }
+                    assertEquals(protectedState, state.value)
+                } finally {
+                    testScope.cancel()
+                }
+            }
+        }
     }
 }

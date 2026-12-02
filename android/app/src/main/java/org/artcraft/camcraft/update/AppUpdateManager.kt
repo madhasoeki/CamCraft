@@ -208,6 +208,13 @@ internal class UpdateCheckCoordinator(
                     val treatAsManual = escalatedToManual
                     escalatedToManual = false
                     checkJob = null
+                    val cur = stateFlow.value
+                    if (cur is UpdateUiState.Downloading ||
+                        cur is UpdateUiState.ReadyToInstall ||
+                        cur is UpdateUiState.NeedsInstallPermission
+                    ) {
+                        return@launch
+                    }
                     outcome
                         .onSuccess { result ->
                             when (result) {

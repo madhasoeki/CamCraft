@@ -436,6 +436,7 @@ impl Drop for GuiSession {
 }
 
 struct ActiveConnection {
+    id: u64,
     shutdown: Arc<AtomicBool>,
     decoder_running: Arc<AtomicBool>,
     decoder_tx: DecoderSender,
@@ -500,7 +501,8 @@ async fn run_session_supervisor(
     ctx: egui::Context,
 ) {
     let mut active: Option<ActiveConnection> = None;
-    let (internal_tx, mut internal_rx) = mpsc::channel::<InternalEvent>(64);
+    let mut next_conn_id: u64 = 1;
+    let (internal_tx, mut internal_rx) = mpsc::channel::<TaggedInternalEvent>(64);
 
     let update_tx_mdns = update_tx.clone();
     let ctx_mdns = ctx.clone();
@@ -572,7 +574,9 @@ async fn run_session_supervisor(
                             s.set_active_queries_paused(false);
                         }
 
+                        let conn_id = alloc_conn_id(&mut next_conn_id);
                         let channels = SessionChannels {
+                            conn_id,
                             update_tx: &update_tx,
                             frame_tx: &frame_tx,
                             preview_recycle_rx: &preview_recycle_rx,
@@ -653,7 +657,9 @@ async fn run_session_supervisor(
                             mode: ConnectionMode::Wifi,
                             endpoint: normalized.clone(),
                         });
+                        let conn_id = alloc_conn_id(&mut next_conn_id);
                         let channels = SessionChannels {
+                            conn_id,
                             update_tx: &update_tx,
                             frame_tx: &frame_tx,
                             preview_recycle_rx: &preview_recycle_rx,
@@ -822,8 +828,16 @@ async fn run_session_supervisor(
                     }
                 }
             }
-            Some(ev) = internal_rx.recv() => {
-                match ev {
+            Some(tagged) = internal_rx.recv() => {
+                if !is_current_connection(active.as_ref(), tagged.conn_id) {
+                    debug!(
+                        event_conn_id = tagged.conn_id,
+                        active_conn_id = active.as_ref().map(|c| c.id),
+                        "Ignoring stale internal event from replaced connection"
+                    );
+                    continue;
+                }
+                match tagged.event {
                     InternalEvent::SenderReady(sender) => {
                         if let Some(ref mut conn) = active {
                             conn.sender = Some(sender);
@@ -878,6 +892,11 @@ async fn run_session_supervisor(
     }
 }
 
+struct TaggedInternalEvent {
+    conn_id: u64,
+    event: InternalEvent,
+}
+
 enum InternalEvent {
     SenderReady(ClientSender),
     ConnectionLost,
@@ -885,14 +904,25 @@ enum InternalEvent {
     SessionEnded,
 }
 
+fn alloc_conn_id(next_conn_id: &mut u64) -> u64 {
+    let id = *next_conn_id;
+    *next_conn_id = next_conn_id.wrapping_add(1).max(1);
+    id
+}
+
+fn is_current_connection(active: Option<&ActiveConnection>, conn_id: u64) -> bool {
+    active.is_some_and(|conn| conn.id == conn_id)
+}
+
 struct SessionChannels<'a> {
+    conn_id: u64,
     update_tx: &'a Sender<GuiUpdate>,
     frame_tx: &'a Sender<PreviewFrame>,
     preview_recycle_rx: &'a Receiver<Vec<u8>>,
     preview_ctrl: &'a PreviewRuntimeControl,
     audio_level_tx: &'a Sender<AudioLevelMetrics>,
     audio_meter_active: &'a Arc<AtomicBool>,
-    internal_tx: &'a mpsc::Sender<InternalEvent>,
+    internal_tx: &'a mpsc::Sender<TaggedInternalEvent>,
     ctx: &'a egui::Context,
 }
 
@@ -916,9 +946,9 @@ fn is_usb_permission_denied_reason(reason: &str) -> bool {
 }
 
 async fn send_internal_unless_shutdown(
-    tx: &mpsc::Sender<InternalEvent>,
+    tx: &mpsc::Sender<TaggedInternalEvent>,
     shutdown: &AtomicBool,
-    ev: InternalEvent,
+    ev: TaggedInternalEvent,
 ) {
     if shutdown.load(Ordering::Relaxed) {
         return;
@@ -962,6 +992,7 @@ async fn start_connection(
     auto_reconnect: bool,
     channels: &SessionChannels<'_>,
 ) -> Option<ActiveConnection> {
+    let conn_id = channels.conn_id;
     let update_tx = channels.update_tx;
     let frame_tx = channels.frame_tx;
     let preview_recycle_rx = channels.preview_recycle_rx;
@@ -1091,7 +1122,10 @@ async fn start_connection(
         preview_ctrl: preview_ctrl.clone(),
         on_preview_pushed: Some(Arc::new(move || ctx_preview.request_repaint())),
         on_keyframe_request: Some(Arc::new(move |reason| {
-            let _ = internal_tx_kf.try_send(InternalEvent::RequestKeyframe(reason));
+            let _ = internal_tx_kf.try_send(TaggedInternalEvent {
+                conn_id,
+                event: InternalEvent::RequestKeyframe(reason),
+            });
         })),
         decoder_options: DecoderOptions::default(),
     };
@@ -1246,7 +1280,10 @@ async fn start_connection(
                         send_internal_unless_shutdown(
                             &internal_tx_c,
                             &event_shutdown,
-                            InternalEvent::SenderReady(sender),
+                            TaggedInternalEvent {
+                                conn_id,
+                                event: InternalEvent::SenderReady(sender),
+                            },
                         )
                         .await;
                         if vcam_opened {
@@ -1272,7 +1309,10 @@ async fn start_connection(
                         send_internal_unless_shutdown(
                             &internal_tx_c,
                             &event_shutdown,
-                            InternalEvent::ConnectionLost,
+                            TaggedInternalEvent {
+                                conn_id,
+                                event: InternalEvent::ConnectionLost,
+                            },
                         )
                         .await;
                         decoder_tx_c.enter_standby();
@@ -1343,9 +1383,12 @@ async fn start_connection(
                         ) {
                             Ok(true) => {}
                             Ok(false) => {
-                                let _ = internal_tx_c.try_send(InternalEvent::RequestKeyframe(
-                                    KeyframeRequestReason::FrameDropped,
-                                ));
+                                let _ = internal_tx_c.try_send(TaggedInternalEvent {
+                                    conn_id,
+                                    event: InternalEvent::RequestKeyframe(
+                                        KeyframeRequestReason::FrameDropped,
+                                    ),
+                                });
                             }
                             Err(e) => {
                                 warn!(error = %e, "Failed to queue VIDEO_FRAME");
@@ -1415,11 +1458,19 @@ async fn start_connection(
                 }
             }
         }
-        send_internal_unless_shutdown(&internal_tx_c, &shutdown_c, InternalEvent::SessionEnded)
-            .await;
+        send_internal_unless_shutdown(
+            &internal_tx_c,
+            &shutdown_c,
+            TaggedInternalEvent {
+                conn_id,
+                event: InternalEvent::SessionEnded,
+            },
+        )
+        .await;
     });
 
     Some(ActiveConnection {
+        id: conn_id,
         shutdown,
         decoder_running,
         decoder_tx,
@@ -1905,6 +1956,7 @@ mod tests {
             });
 
             let conn = ActiveConnection {
+                id: 1,
                 shutdown,
                 decoder_running,
                 decoder_tx,
@@ -1986,6 +2038,7 @@ mod tests {
 
             let shutdown_check = shutdown.clone();
             let conn = ActiveConnection {
+                id: 2,
                 shutdown,
                 decoder_running,
                 decoder_tx,
@@ -1997,6 +2050,10 @@ mod tests {
                 sender: None,
                 last_keyframe_req: None,
             };
+
+            assert!(is_current_connection(Some(&conn), 2));
+            assert!(!is_current_connection(Some(&conn), 1));
+            assert!(!is_current_connection(None, 2));
 
             tokio::time::timeout(
                 Duration::from_secs(2),

@@ -23,49 +23,45 @@ Dokumen ini merangkum hasil audit menyeluruh pasca-merge seluruh PR yang tertund
 
 ---
 
-## Tahap 1 — P0: Stabilitas, Concurrency & Sisa Temuan Review (Wajib Dikerjakan Pertama)
+## Tahap 1 — P0: Stabilitas, Concurrency & Sisa Temuan Review (SELESAI)
 
 Fokus tahap ini adalah menutup seluruh bug race condition, integritas framing, dan deadlock potensial yang ditemukan selama review PR `#17–#21`.
 
-### 1.1 Desktop USB AOA (`desktop/crates/camcraft-core/src/usb_aoa.rs` — 2.156 baris)
-1. **[Major] Hilangkan replay Bulk OUT dengan progres parsial yang tidak pasti (`ETIMEDOUT`):**
-   - Pada `USBDEVFS_BULK` TX (`run_aoa_tx_worker` / `usb_aoa.rs`), `ETIMEDOUT` dari kernel `usbdevfs` tidak melaporkan jumlah byte parsial yang sudah terkirim ke HP. Me-replay ulang dari offset `sent` yang sama berisiko mengirim prefix dua kali dan merusak framing biner `CCFT v1`.
-   - **Solusi:** Ganti jalur TX dengan transfer URB asinkron (`USBDEVFS_SUBMITURB` / `USBDEVFS_REAPURB` dengan `actual_length` yang akurat) atau tutup stream seketika pada error timeout setelah handshake selesai alih-alih me-replay byte.
-2. **[Major] Periksa `shutdown` di dalam `try_start_aoa_handshake`:**
-   - Saat ini pembatalan user di tengah `AOA_SEND_STRING` atau sebelum `AOA_START_ACCESSORY` tetap dapat mengirim perintah switch mode ke HP.
-   - **Solusi:** Teruskan `shutdown: &AtomicBool` ke `try_start_aoa_handshake` dan cek sebelum setiap transfer kontrol serta sebelum retry ioctl yang terinterupsi (`EINTR`).
-3. **[Minor] Implementasikan `Drop` + `detach()` eksplisit pada `AoaStreamHandle`:**
-   - Jika `client_task` dibatalkan paksa saat teardown, `AoaStreamHandle` yang ter-drop tanpa `stop_and_join()` harus tetap menyetel `worker_stop` dan mematikan `cleanup_stream`, sementara `into_tokio_stream` memanggil `handle.detach()`.
+### 1.1 Desktop USB AOA (`desktop/crates/camcraft-core/src/usb_aoa.rs`)
+- [x] 1. **[Major] Hilangkan replay Bulk OUT dengan progres parsial yang tidak pasti (`ETIMEDOUT`):**
+   - Jalur TX Bulk OUT telah diganti ke async URB (`USBDEVFS_SUBMITURB` / `UrbReapRouter` dengan `URB_TAG_RX` & `URB_TAG_TX`) sehingga `actual_length` selalu maju akurat tanpa pernah me-replay byte yang sudah terkirim.
+- [x] 2. **[Major] Periksa `shutdown` di dalam `try_start_aoa_handshake`:**
+   - `shutdown: &AtomicBool` diteruskan ke `try_start_aoa_handshake` dan `usbdevfs_control_raw`, dicek sebelum setiap transfer kontrol (`AOA_GET_PROTOCOL`, `AOA_SEND_STRING`, `AOA_START_ACCESSORY`) dan sebelum retry `EINTR`.
+- [x] 3. **[Minor] Implementasikan `Drop` + `detach()` eksplisit pada `AoaStreamHandle`:**
+   - `Drop` menyetel `worker_stop` dan mematikan `cleanup_stream`, sementara `into_tokio_stream` memanggil `handle.detach()`.
 
-### 1.2 Desktop GUI Session (`desktop/crates/camcraft-gui/src/session.rs` — 2.019 baris)
-4. **[Major] Tag `InternalEvent` dengan ID koneksi monotonik:**
-   - Jika koneksi lama `A` sempat mengirim `InternalEvent::SessionEnded` ke antrean sebelum koneksi baru `B` terpasang, `run_session_supervisor` bisa keliru menghentikan koneksi `B`.
-   - **Solusi:** Tambahkan `conn_id: u64` pada `InternalEvent` dan verifikasi kecocokannya dengan koneksi aktif sebelum menjalankan teardown atau pembaruan state.
-5. **[Minor] Pastikan join thread worker USB AOA selesai sebelum koneksi pengganti dimulai:**
-   - Ketika `stop_with_timeout` melewati deadline 250 ms dan meng-abort `client_task`, thread USB lama bisa masih memegang interface claim saat `ConnectUsb` berikutnya memanggil `claim_interface` (`EBUSY`).
-   - **Solusi:** Simpan atau tunggu handle join AOA secara eksplisit sebelum mengizinkan klaim interface USB baru.
+### 1.2 Desktop GUI Session (`desktop/crates/camcraft-gui/src/session.rs`)
+- [x] 4. **[Major] Tag `InternalEvent` dengan ID koneksi monotonik:**
+   - `TaggedInternalEvent { conn_id, event }` dan `is_current_connection` memastikan event lama (termasuk `SessionEnded`) dari koneksi yang sudah diganti tidak mengganggu sesi aktif.
+- [x] 5. **[Minor] Pastikan join thread worker USB AOA selesai sebelum koneksi pengganti dimulai:**
+   - `AoaWorkerGuard` / `ACTIVE_AOA_WORKERS` + `wait_for_active_aoa_workers` memastikan worker USB AOA sebelumnya selesai melepas `InterfaceReleaseGuard` sebelum koneksi pengganti mengklaim interface USB.
 
-### 1.3 Desktop Client (`desktop/crates/camcraft-core/src/client.rs` — 1.353 baris)
-6. **[Minor] Cek `shutdown` sebelum memproses hasil dial TCP:**
-   - Samakan perilaku `run_client_loop` dengan jalur AOA: jika `shutdown` sudah aktif saat cabang `TcpStream::connect` menang `select!`, kembalikan `Ok(())` tanpa memancarkan `ClientEvent::Connected` atau error.
-7. **[Minor] Jalur balasan `HeartbeatPong` khusus (jangan silent-drop saat antrean penuh):**
-   - Sediakan channel/slot prioritas bounded khusus untuk balasan `HeartbeatPong` di writer loop (plus tracing log jika jenuh), sehingga `HeartbeatPing` tetap dibalas untuk perhitungan RTT tanpa memblokir receiver loop.
-8. **[Minor] Buat unit test `heartbeat_ping_does_not_block_receiver_when_writer_stalled_and_cmd_tx_full` deterministik:**
-   - Kirim paket lanjutan yang menghasilkan `ClientEvent` setelah ping dan tunggu event tersebut sebelum menyetel `shutdown` agar test benar-benar membuktikan receiver loop tidak terblokir.
+### 1.3 Desktop Client (`desktop/crates/camcraft-core/src/client.rs`)
+- [x] 6. **[Minor] Cek `shutdown` sebelum memproses hasil dial TCP:**
+   - `run_client_loop_inner` memeriksa `shutdown` setelah `select!` dial TCP sebelum memakai stream.
+- [x] 7. **[Minor] Jalur balasan `HeartbeatPong` khusus (jangan silent-drop saat antrean penuh):**
+   - Ditambahkan kanal bounded khusus `pong_tx`/`pong_rx` berprioritas (`biased;` di `writer_task`) plus log diagnostik bila penuh.
+- [x] 8. **[Minor] Buat unit test `heartbeat_ping_does_not_block_receiver_when_writer_stalled_and_cmd_tx_full` deterministik:**
+   - Test kini menunggu `ClientEvent::VideoConfig` sesudah 5 ping sebelum menyetel `shutdown`, ditambah test `heartbeat_pong_delivered_when_cmd_tx_full_and_writer_resumes`.
 
-### 1.4 Desktop PipeWire Virtual Camera (`desktop/crates/camcraft-core/src/vcam_pw.rs` — 2.216 baris)
-9. **[Minor] Tangani bounce resolusi `A -> B -> A` saat renegotiation & trigger frame transisi:**
-   - Jika resolusi memantul `A -> B -> A` sebelum `on_add_buffer` untuk `B` terpanggil, PipeWire bisa melewati realokasi buffer untuk `A` dan membiarkan `renegotiating` tetap `true`. Reset/verifikasi state pada `on_param_changed` dan picu `pw_stream_trigger_process` bila sudah ada `LatestFrame` siap saat `on_add_buffer` membersihkan `renegotiating`.
+### 1.4 Desktop PipeWire Virtual Camera (`desktop/crates/camcraft-core/src/vcam_pw.rs`)
+- [x] 9. **[Minor] Tangani bounce resolusi `A -> B -> A` saat renegotiation & trigger frame transisi:**
+   - Ditambahkan `parse_video_format_and_size_from_pod`, `allocated_width`/`allocated_height`, `should_clear_renegotiating_on_param_changed`, serta `pw_stream_trigger_process` saat `renegotiating` dibersihkan pada `on_add_buffer`/`on_param_changed`.
 
 ### 1.5 Android Camera, Service, Audio & Updater
-10. **[Minor] `android/.../camera/CameraStreamManager.kt` (2.995 baris):**
-    - Pada `cachedConfigForSession` / handler `RequestKeyframe`, baca `cachedConfig` di dalam `outputLock` yang sama dengan publikasi `VIDEO_CONFIG` baru agar pergantian lensa pada sesi yang sama tidak menyisipkan SPS/PPS lama setelah config baru.
-11. **[Minor] `android/.../network/CamCraftStreamService.kt` (3.327 baris):**
-    - Di `switchCameraFromUi()`, pindahkan `setZoomRatio`, `setExposureEv`, dan `setTorch` dari `Dispatchers.Main` (`onCommittedLocked`) ke task `encoderExecutor` bersama `rebindCamera` sesuai aturan arsitektur `AGENTS.md` §5.1.
-12. **[Minor] `android/.../encoder/AudioStreamEngineTest.kt` (237 baris):**
-    - Pindahkan `stopStarted.countDown()` pada `lifecycleCoordinatorSerializesRapidStopStartWithoutResourceOverlap` ke dalam `stopResource` agar bebas race scheduling CI, serta tambahkan unit test pemulihan `onWorkerExit`.
-13. **[Minor] `android/.../update/AppUpdateManager.kt` (247 baris):**
-    - Di `UpdateCheckCoordinator.check()`, jaga penulisan `stateFlow` di blok akhir `launchedJob` agar check latar belakang yang selesai terlambat tidak menimpa `UpdateUiState.Downloading`, `ReadyToInstall`, atau `NeedsInstallPermission`.
+- [x] 10. **[Minor] `android/.../camera/CameraStreamManager.kt`:**
+    - *(Terverifikasi sudah terpasang di `main` dari PR #19 round 12)*: `handleRequestKeyframeCommand` membaca `cachedConfigProvider()` di dalam `synchronized(session.outputLock)`.
+- [x] 11. **[Minor] `android/.../network/CamCraftStreamService.kt`:**
+    - *(Terverifikasi sudah terpasang di `main` dari PR #19 round 12)*: `switchCameraFromUi()` dan `setTorch()` meneruskan parameter kamera ke `encoderExecutor` lewat `rebindCamera` / `executeOnEncoderExecutor`.
+- [x] 12. **[Minor] `android/.../encoder/AudioStreamEngineTest.kt`:**
+    - `stopStarted.countDown()` dipindahkan ke dalam `stopResource`, ditambah test `lifecycleCoordinatorCleansUpOnUnexpectedWorkerExitAndAllowsRestart`.
+- [x] 13. **[Minor] `android/.../update/AppUpdateManager.kt`:**
+    - Penulisan `stateFlow` pada penyelesaian `UpdateCheckCoordinator` kini menjaga agar tidak menimpa `Downloading`, `ReadyToInstall`, atau `NeedsInstallPermission` (beserta unit test di `AppUpdaterTest.kt`).
 
 ---
 
