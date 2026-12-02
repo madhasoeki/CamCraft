@@ -826,7 +826,10 @@ impl UrbReapRouter {
         match tag {
             URB_TAG_RX => state.rx_done = Some(completion),
             URB_TAG_TX => state.tx_done = Some(completion),
-            _ => warn!(tag, "Reaped URB with unknown usercontext tag on usbdevfs fd"),
+            _ => warn!(
+                tag,
+                "Reaped URB with unknown usercontext tag on usbdevfs fd"
+            ),
         }
     }
 
@@ -2286,7 +2289,10 @@ mod tests {
                 }
             }
         });
-        assert!(res.is_ok(), "transient zero/partial URB completions should recover: {res:?}");
+        assert!(
+            res.is_ok(),
+            "transient zero/partial URB completions should recover: {res:?}"
+        );
         assert_eq!(received, payload);
         assert_eq!(attempt, 3);
 

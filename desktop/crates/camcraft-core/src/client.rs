@@ -1519,7 +1519,10 @@ mod tests {
                 }
             }
         }
-        assert!(found_pong, "HeartbeatPong(77777) must not be dropped when cmd_tx is full");
+        assert!(
+            found_pong,
+            "HeartbeatPong(77777) must not be dropped when cmd_tx is full"
+        );
 
         shutdown.store(true, Ordering::Relaxed);
         let res = tokio::time::timeout(Duration::from_secs(1), client_task)

@@ -781,9 +781,7 @@ fn read_pod_u32(bytes: &[u8], offset: usize) -> Option<u32> {
 /// Parses `SPA_FORMAT_VIDEO_FORMAT` (`Id`) and `SPA_FORMAT_VIDEO_SIZE` (`Rectangle`) from a
 /// serialized `SPA_TYPE_OBJECT_Format` pod.
 #[must_use]
-pub fn parse_video_format_and_size_from_pod(
-    pod_bytes: &[u8],
-) -> (Option<u32>, Option<(u32, u32)>) {
+pub fn parse_video_format_and_size_from_pod(pod_bytes: &[u8]) -> (Option<u32>, Option<(u32, u32)>) {
     if pod_bytes.len() < 16 {
         return (None, None);
     }
@@ -800,7 +798,10 @@ pub fn parse_video_format_and_size_from_pod(
         return (None, None);
     }
 
-    let Some(total_end) = 8usize.checked_add(pod_size).map(|end| end.min(pod_bytes.len())) else {
+    let Some(total_end) = 8usize
+        .checked_add(pod_size)
+        .map(|end| end.min(pod_bytes.len()))
+    else {
         return (None, None);
     };
     let mut format = None;
