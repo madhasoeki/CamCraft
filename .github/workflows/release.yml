@@ -313,6 +313,37 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  build-desktop-windows:
+    name: Build Windows Desktop Bundle (x86_64)
+    runs-on: windows-latest
+    needs: prepare
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop -> target"
+
+      - name: Build Windows release binaries, COM DLL, and Setup installer
+        shell: pwsh
+        run: ./packaging/windows/build-installer.ps1 -Version "${{ needs.prepare.outputs.version }}"
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-windows
+          path: |
+            dist/CamCraft-Setup-*.exe
+            dist/camcraft-desktop-windows-x86_64.zip
+          if-no-files-found: error
+
   build-android:
     name: Build Android Release APK
     runs-on: ubuntu-latest
@@ -379,7 +410,7 @@ jobs:
   publish-release:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
-    needs: [prepare, build-desktop-fedora, build-desktop-linux, build-android]
+    needs: [prepare, build-desktop-fedora, build-desktop-linux, build-desktop-windows, build-android]
     steps:
       - name: Checkout tagged commit
         uses: actions/checkout@v7
@@ -398,6 +429,12 @@ jobs:
           name: desktop-linux
           path: release-assets
 
+      - name: Download Windows release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: desktop-windows
+          path: release-assets
+
       - name: Download Android APK artifact
         uses: actions/download-artifact@v8
         with:
@@ -414,10 +451,12 @@ jobs:
             camcraft_*.deb
             camcraft-desktop-fedora-x86_64.tar.gz
             camcraft-desktop-linux-x86_64.tar.gz
+            CamCraft-Setup-*.exe
+            camcraft-desktop-windows-x86_64.zip
             camcraft-android-*.apk
           )
-          if [ "${#ASSETS[@]}" -lt 6 ]; then
-            echo "::error::Expected AppImage, RPM, DEB, Fedora tarball, Linux tarball, and APK; found: ${ASSETS[*]}"
+          if [ "${#ASSETS[@]}" -lt 8 ]; then
+            echo "::error::Expected AppImage, RPM, DEB, Fedora tarball, Linux tarball, Windows setup, Windows zip, and APK; found: ${ASSETS[*]}"
             ls -la
             exit 1
           fi
@@ -453,6 +492,7 @@ jobs:
           APPIMAGE_FILE=$(basename release-assets/CamCraft-*.AppImage)
           RPM_FILE=$(basename release-assets/camcraft-*.rpm)
           DEB_FILE=$(basename release-assets/camcraft_*.deb)
+          WIN_SETUP_FILE=$(basename release-assets/CamCraft-Setup-*.exe)
           APK_FILE=$(basename release-assets/camcraft-android-*.apk)
 
           {
@@ -463,12 +503,14 @@ jobs:
             echo ""
             echo "| Platform | Package | Quick Start |"
             echo "| --- | --- | --- |"
+            echo "| **Windows 10/11 (x86_64 Installer)** | \`${WIN_SETUP_FILE}\` | Run Setup wizard — installs app, shortcuts & registers Virtual Camera automatically |"
             echo "| **Any Linux (Universal)** | \`${APPIMAGE_FILE}\` | \`chmod +x ${APPIMAGE_FILE} && ./${APPIMAGE_FILE}\` |"
             echo "| **Fedora / RHEL (x86_64)** | \`${RPM_FILE}\` | \`sudo dnf install -y ./${RPM_FILE}\` |"
             echo "| **Debian / Ubuntu (amd64)** | \`${DEB_FILE}\` | \`sudo apt install -y ./${DEB_FILE}\` |"
             echo "| **Android (Universal APK)** | \`${APK_FILE}\` | Install on Android 10+ (API 29+) |"
             echo ""
-            echo "### Portable Tarballs & Checksums"
+            echo "### Portable Archives & Checksums"
+            echo "- **Windows Portable ZIP:** \`camcraft-desktop-windows-x86_64.zip\` (\`camcraft-gui.exe\`, \`camcraft-cli.exe\`, \`camcraft_vcam_dshow.dll\`, \`register-vcam.bat\`, \`unregister-vcam.bat\`)"
             echo "- **Fedora Desktop Tarball:** \`camcraft-desktop-fedora-x86_64.tar.gz\` (\`camcraft-gui\`, \`camcraft-cli\`, \`setup-fedora-dev.sh\`, \`70-camcraft-aoa.rules\`)"
             echo "- **Generic Linux Tarball:** \`camcraft-desktop-linux-x86_64.tar.gz\` (\`camcraft-gui\`, \`camcraft-cli\`, \`70-camcraft-aoa.rules\`)"
             echo "- **Checksums:** \`SHA256SUMS.txt\` (verified automatically by the in-app updater)"
@@ -498,11 +540,13 @@ jobs:
             release-assets/camcraft_*.deb
             release-assets/camcraft-desktop-fedora-x86_64.tar.gz
             release-assets/camcraft-desktop-linux-x86_64.tar.gz
+            release-assets/CamCraft-Setup-*.exe
+            release-assets/camcraft-desktop-windows-x86_64.zip
             release-assets/camcraft-android-*.apk
             release-assets/SHA256SUMS.txt
           )
-          if [ "${#UPLOAD_ASSETS[@]}" -ne 7 ]; then
-            echo "::error::Expected 7 release assets, found ${#UPLOAD_ASSETS[@]}: ${UPLOAD_ASSETS[*]}"
+          if [ "${#UPLOAD_ASSETS[@]}" -ne 9 ]; then
+            echo "::error::Expected 9 release assets, found ${#UPLOAD_ASSETS[@]}: ${UPLOAD_ASSETS[*]}"
             ls -la release-assets
             exit 1
           fi

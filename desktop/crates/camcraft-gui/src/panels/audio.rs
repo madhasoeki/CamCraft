@@ -27,7 +27,14 @@ pub(super) fn render_audio_tab(app: &mut CamCraftApp, ui: &mut egui::Ui) {
                     COLOR_TEXT_MUTED
                 },
             );
-            theme::section_title(ui, "PipeWire Virtual Microphone");
+            theme::section_title(
+                ui,
+                if cfg!(target_os = "windows") {
+                    "Virtual Microphone (WASAPI)"
+                } else {
+                    "PipeWire Virtual Microphone"
+                },
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (badge_text, badge_dot) = if connected && app.vmic_active {
                     ("Active", COLOR_STATUS_EMERALD)
@@ -52,7 +59,14 @@ pub(super) fn render_audio_tab(app: &mut CamCraftApp, ui: &mut egui::Ui) {
             .inner_margin(8.0)
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                theme::field_label(ui, "PipeWire Source");
+                theme::field_label(
+                    ui,
+                    if cfg!(target_os = "windows") {
+                        "WASAPI Output Device"
+                    } else {
+                        "PipeWire Source"
+                    },
+                );
                 ui.label(
                     egui::RichText::new(&app.vmic_name)
                         .color(COLOR_TEXT_PRIMARY)
@@ -84,6 +98,9 @@ pub(super) fn render_audio_tab(app: &mut CamCraftApp, ui: &mut egui::Ui) {
                     .small(),
             );
         }
+
+        #[cfg(target_os = "windows")]
+        render_windows_audio_device_selector(app, ui);
 
         ui.add_space(10.0);
         ui.add_enabled_ui(connected, |ui| {
@@ -188,7 +205,74 @@ pub(super) fn render_audio_tab(app: &mut CamCraftApp, ui: &mut egui::Ui) {
             ui.set_min_width(ui.available_width());
             theme::field_label(
                 ui,
-                "Tip: Select \"CamCraft Virtual Mic\" as input in Discord, Vesktop, OBS, or Google Meet.",
+                if cfg!(target_os = "windows") {
+                    "Tip: Select \"CABLE Input (VB-Audio Virtual Cable)\" above, then pick \"CABLE Output\" as your microphone in Discord, Zoom, OBS, or Google Meet."
+                } else {
+                    "Tip: Select \"CamCraft Virtual Mic\" as input in Discord, Vesktop, OBS, or Google Meet."
+                },
             );
         });
+}
+
+#[cfg(target_os = "windows")]
+fn render_windows_audio_device_selector(app: &mut CamCraftApp, ui: &mut egui::Ui) {
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        theme::field_label(ui, "Output Target Device");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if theme::icon_action_button(
+                ui,
+                StudioIcon::Refresh,
+                "Refresh",
+                COLOR_SURFACE_ELEVATED,
+                COLOR_TEXT_PRIMARY,
+                Vec2::new(78.0, 22.0),
+            )
+            .on_hover_text("Re-scan Windows WASAPI playback devices")
+            .clicked()
+            {
+                app.refresh_audio_devices();
+            }
+        });
+    });
+
+    ui.add_enabled_ui(!app.is_busy(), |ui| {
+        let selected_label = if app.selected_vmic_device.trim().is_empty() {
+            "Auto (Virtual Cable)".to_owned()
+        } else {
+            app.selected_vmic_device.clone()
+        };
+
+        egui::ComboBox::from_id_salt("windows_vmic_device_combo")
+            .width(ui.available_width())
+            .selected_text(selected_label)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(
+                    &mut app.selected_vmic_device,
+                    String::new(),
+                    "Auto (Virtual Cable)",
+                );
+                for dev in &app.audio_output_devices {
+                    let mut label = dev.name.clone();
+                    if dev.is_virtual_cable {
+                        label.push_str(" [Virtual Cable]");
+                    } else if dev.is_default {
+                        label.push_str(" [Default]");
+                    }
+                    ui.selectable_value(&mut app.selected_vmic_device, dev.name.clone(), label);
+                }
+            });
+    });
+
+    let has_virtual_cable = app.audio_output_devices.iter().any(|d| d.is_virtual_cable);
+    if !has_virtual_cable {
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(
+                "No virtual audio cable detected. Install VB-Audio Virtual Cable or VoiceMeeter for microphone routing.",
+            )
+            .color(COLOR_STATUS_AMBER)
+            .small(),
+        );
+    }
 }

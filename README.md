@@ -69,15 +69,23 @@ Download the latest release assets from [**GitHub Releases**](https://github.com
 
 | Platform | Package | Quick Install |
 | :--- | :--- | :--- |
+| **Windows 10/11 (x86_64 Installer)** | `CamCraft-Setup-vX.Y.Z-x86_64.exe` | Run Setup wizard — installs app, shortcuts & registers Virtual Camera automatically |
+| **Windows 10/11 (Portable ZIP)** | `camcraft-desktop-windows-x86_64.zip` | Extract ZIP, run `register-vcam.bat` once (Admin), launch `camcraft-gui.exe` |
 | **Any Linux (Universal)** | `CamCraft-vX.Y.Z-x86_64.AppImage` | `chmod +x CamCraft-*.AppImage && ./CamCraft-*.AppImage` |
 | **Fedora / RHEL / Nobara (x86_64)** | `camcraft-X.Y.Z-1.x86_64.rpm` | `sudo dnf install -y ./camcraft-*.rpm` |
 | **Ubuntu / Debian / Linux Mint (amd64)** | `camcraft_X.Y.Z_amd64.deb` | `sudo apt install -y ./camcraft_*_amd64.deb` |
 | **Android (Universal APK, ~2.8 MB)** | `camcraft-android-vX.Y.Z.apk` | Install directly on Android 10+ (API 29+) |
 
-Portable tarballs (`camcraft-desktop-fedora-x86_64.tar.gz`, `camcraft-desktop-linux-x86_64.tar.gz`) and `SHA256SUMS.txt` are also published on every release.
+Portable archives (`camcraft-desktop-windows-x86_64.zip`, `camcraft-desktop-fedora-x86_64.tar.gz`, `camcraft-desktop-linux-x86_64.tar.gz`) and `SHA256SUMS.txt` are also published on every release.
 
-### 2. Zero-Setup Virtual Camera & Plug-and-Play USB
+### 2. Virtual Camera, Virtual Mic & USB Setup
 
+#### Windows (No OBS or External Codecs Required)
+- **Standalone DirectShow Virtual Camera:** Click **Register CamCraft Virtual Camera (Admin)** once in the GUI **Connect** tab (or run `register-vcam.bat` / `camcraft-cli register-vcam`). Zoom, Discord, Chrome/Edge, Teams, and OBS will detect **CamCraft Virtual Camera** directly. If you already use OBS 30+, CamCraft can also fall back to **OBS Virtual Camera** (`--vcam-backend obs`).
+- **Virtual Microphone (WASAPI):** Install a virtual audio cable driver such as [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) or VoiceMeeter. CamCraft auto-detects `CABLE Input` / virtual cables (or pick any playback device in **Audio → Output Target Device** / `--vmic-device`). Select the corresponding **CABLE Output** as your microphone in Discord, Zoom, or OBS.
+- **USB & Wi-Fi:** Connect over Wi-Fi LAN (`mDNS` auto-discovery) or USB via ADB (`adb` on `PATH` / Android Studio `platform-tools`, with **USB Debugging** enabled on your phone).
+
+#### Linux (Zero-Setup Virtual Camera & Plug-and-Play USB)
 End users installing the `.AppImage`, `.rpm`, or `.deb` do **not** need `setup-fedora-dev.sh`, manual `v4l2loopback` setup, or Android USB Debugging:
 
 - **Zero-Setup PipeWire Virtual Camera:** By default (`Auto (PipeWire)`), CamCraft exposes `"CamCraft Virtual Camera"` natively through PipeWire (`libpipewire-0.3` loaded dynamically at runtime). If your system lacks PipeWire or an app requires a `/dev/video*` node, select **Legacy V4L2** in the **Connect** tab (or pass `--vcam-backend v4l2` in CLI) and click **Enable Legacy V4L2 (Polkit)** if `v4l2loopback` is not yet loaded.
@@ -85,7 +93,18 @@ End users installing the `.AppImage`, `.rpm`, or `.deb` do **not** need `setup-f
 
 ### 3. Build from Source (Developers Only)
 
-The `scripts/setup-fedora-dev.sh` helper is **only for compiling CamCraft from source on Fedora** (installing Rust/Clang/FFmpeg development headers and optional `v4l2loopback` tooling) — end users do not need it:
+On **Windows**, CamCraft uses pure-Rust/self-contained `openh264`, `opus1`, and `cpal` (WASAPI) — no FFmpeg or libclang setup required:
+
+```powershell
+# Build Windows installer (dist\CamCraft-Setup-vX.Y.Z-x86_64.exe) + portable ZIP:
+.\packaging\windows\build-installer.ps1
+
+# Or build binaries directly:
+cd desktop
+cargo build --release --locked -p camcraft-gui -p camcraft-cli -p camcraft-vcam-dshow -p camcraft-setup
+```
+
+On **Fedora Linux**, `scripts/setup-fedora-dev.sh` installs Rust/Clang/FFmpeg development headers and optional `v4l2loopback` tooling:
 
 ```bash
 # Optional: Fedora developer dependencies for building from source
@@ -116,14 +135,23 @@ cd android
 
 ### Headless CLI (`camcraft-cli`)
 ```bash
-# Stream over Plug & Play USB AOA to PipeWire Virtual Camera (Auto) + Virtual Mic
+# Inspect detected virtual cameras, ADB devices, and Windows WASAPI audio outputs
+camcraft-cli status
+
+# Windows: Register standalone DirectShow Virtual Camera once (prompts Admin UAC)
+camcraft-cli register-vcam
+
+# Connect via USB (Plug & Play AOA on Linux; ADB on Windows or with --adb)
 camcraft-cli connect --usb
 
-# Force Legacy V4L2 virtual camera (/dev/video10) or PipeWire explicitly
+# Windows: Force DirectShow or OBS Virtual Camera + target VB-Audio Virtual Cable
+camcraft-cli connect --usb --vcam-backend dshow --vmic-device "CABLE Input"
+
+# Linux: Force Legacy V4L2 virtual camera (/dev/video10) or PipeWire explicitly
 camcraft-cli connect --usb --vcam-backend v4l2 --vcam /dev/video10
 camcraft-cli connect --usb --vcam-backend pipewire
 
-# Use legacy ADB port forwarding instead of USB AOA
+# Use ADB port forwarding explicitly
 camcraft-cli connect --usb --adb
 
 # Discover Android devices on Wi-Fi LAN via mDNS

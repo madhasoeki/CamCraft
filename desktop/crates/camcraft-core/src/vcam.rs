@@ -8,23 +8,44 @@
 //! - Dynamically reconfigures `V4L2_BUF_TYPE_VIDEO_OUTPUT` formats (`YU12` / `YUV420P`).
 //! - Emits standalone standby frames when the phone is not streaming or reconnecting.
 
+#[cfg(target_os = "linux")]
 #[path = "vcam_pw.rs"]
 pub mod pipewire;
 
+#[cfg(target_os = "linux")]
 pub use pipewire::PipeWireCameraSink;
 
+#[cfg(target_os = "windows")]
+#[path = "vcam_win.rs"]
+pub mod windows;
+
+#[cfg(target_os = "windows")]
+pub use windows::{
+    CamCraftDirectShowSink, ObsVirtualCamSink, find_camcraft_dshow_dll,
+    is_camcraft_dshow_registered, is_obs_vcam_installed, register_camcraft_dshow_via_uac,
+    unregister_camcraft_dshow_via_uac,
+};
+
 use std::fmt;
+#[cfg(target_os = "linux")]
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
 use std::process::Command;
 use std::str::FromStr;
 use thiserror::Error;
+#[cfg(target_os = "linux")]
 use tracing::{debug, info, warn};
+#[cfg(target_os = "linux")]
 use v4l::FourCC;
+#[cfg(target_os = "linux")]
 use v4l::capability::Flags as CapFlags;
+#[cfg(target_os = "linux")]
 use v4l::format::Format;
+#[cfg(target_os = "linux")]
 use v4l::video::traits::Output;
 
+#[cfg(target_os = "linux")]
 use crate::{CoreError, VideoOutputSink};
 
 /// Errors encountered in virtual camera device interactions.
@@ -110,6 +131,7 @@ pub trait VirtualCameraSink: Send {
     fn device_path(&self) -> &Path;
 }
 
+#[cfg(target_os = "linux")]
 fn video_device_priority(path: &Path) -> (u8, u32) {
     match path
         .file_name()
@@ -124,6 +146,7 @@ fn video_device_priority(path: &Path) -> (u8, u32) {
 }
 
 /// Scans `/dev/video*` for an existing `v4l2loopback` node with card label `"CamCraft"`.
+#[cfg(target_os = "linux")]
 #[must_use]
 pub fn find_camcraft_v4l2_device_existing() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -162,6 +185,7 @@ pub fn find_camcraft_v4l2_device_existing() -> Option<PathBuf> {
 /// Scans `/dev/video*` to automatically discover a `v4l2loopback` node with card label `"CamCraft"`.
 ///
 /// Falls back to `/dev/video10` if no matching device is found.
+#[cfg(target_os = "linux")]
 #[must_use]
 pub fn find_camcraft_v4l2_device() -> PathBuf {
     if let Some(path) = find_camcraft_v4l2_device_existing() {
@@ -500,6 +524,7 @@ const fn glyph_5x7(ch: char) -> [u8; 7] {
 }
 
 /// Linux `v4l2loopback` virtual camera sink writing directly to `/dev/videoX`.
+#[cfg(target_os = "linux")]
 pub struct V4l2LoopbackSink {
     device_path: PathBuf,
     device: Option<v4l::Device>,
@@ -507,6 +532,7 @@ pub struct V4l2LoopbackSink {
     current_height: u32,
 }
 
+#[cfg(target_os = "linux")]
 impl V4l2LoopbackSink {
     /// Creates a new sink pointing to the given device path.
     #[must_use]
@@ -607,6 +633,7 @@ fn set_cloexec(fd: std::os::raw::c_int) -> Result<(), std::io::Error> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 impl VirtualCameraSink for V4l2LoopbackSink {
     fn open(&mut self) -> Result<(), VcamError> {
         if self.device.is_some() {
@@ -764,29 +791,37 @@ impl VirtualCameraSink for V4l2LoopbackSink {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl VideoOutputSink for V4l2LoopbackSink {
     fn write_frame(&mut self, width: u32, height: u32, data: &[u8]) -> Result<(), CoreError> {
         VirtualCameraSink::write_frame(self, width, height, data).map_err(CoreError::Vcam)
     }
 }
 
+#[cfg(target_os = "linux")]
 const PIPEWIRE_DISPLAY_NAME: &str = "PipeWire (CamCraft Virtual Camera)";
 
 /// Error returned when parsing a [`VcamBackendMode`] from a string fails.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("unknown virtual camera backend '{0}' (expected 'auto', 'pipewire', or 'v4l2')")]
+#[error(
+    "unknown virtual camera backend '{0}' (expected 'auto', 'pipewire', 'v4l2', 'directshow', or 'obs')"
+)]
 pub struct ParseVcamBackendModeError(pub String);
 
-/// Preferred Linux virtual camera backend selection mode.
+/// Preferred desktop virtual camera backend selection mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum VcamBackendMode {
-    /// Try native PipeWire first, falling back to `v4l2loopback` if unavailable.
+    /// Automatically choose the best native backend on the current OS.
     #[default]
     Auto,
-    /// Require the native PipeWire `Video/Source` sink.
+    /// Require the native Linux PipeWire `Video/Source` sink.
     PipeWire,
     /// Require the Linux `v4l2loopback` `/dev/video*` sink.
     V4l2,
+    /// Require the standalone Windows CamCraft DirectShow Virtual Camera filter.
+    DirectShow,
+    /// Require the Windows OBS Virtual Camera shared-memory sink.
+    ObsVirtualCam,
 }
 
 impl VcamBackendMode {
@@ -797,6 +832,8 @@ impl VcamBackendMode {
             Self::Auto => "Auto",
             Self::PipeWire => "PipeWire",
             Self::V4l2 => "V4L2",
+            Self::DirectShow => "DirectShow",
+            Self::ObsVirtualCam => "OBS Virtual Cam",
         }
     }
 }
@@ -815,6 +852,8 @@ impl FromStr for VcamBackendMode {
             "auto" => Ok(Self::Auto),
             "pipewire" | "pw" => Ok(Self::PipeWire),
             "v4l2" | "v4l2loopback" => Ok(Self::V4l2),
+            "directshow" | "dshow" => Ok(Self::DirectShow),
+            "obs" | "obs-vcam" | "obsvirtualcam" => Ok(Self::ObsVirtualCam),
             _ => Err(ParseVcamBackendModeError(s.to_owned())),
         }
     }
@@ -827,6 +866,7 @@ pub struct OpenedVcam {
     pub display_name: String,
 }
 
+#[cfg(target_os = "linux")]
 fn resolve_v4l2_path(v4l2_path_hint: &str) -> PathBuf {
     let trimmed = v4l2_path_hint.trim();
     if trimmed.is_empty()
@@ -840,6 +880,7 @@ fn resolve_v4l2_path(v4l2_path_hint: &str) -> PathBuf {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn open_pipewire_vcam() -> Result<OpenedVcam, VcamError> {
     let mut pw_sink = PipeWireCameraSink::new();
     pw_sink.open()?;
@@ -850,6 +891,7 @@ fn open_pipewire_vcam() -> Result<OpenedVcam, VcamError> {
     })
 }
 
+#[cfg(target_os = "linux")]
 fn open_v4l2_vcam(v4l2_path_hint: &str) -> Result<OpenedVcam, VcamError> {
     let path = resolve_v4l2_path(v4l2_path_hint);
     let display_name = path.display().to_string();
@@ -862,28 +904,50 @@ fn open_v4l2_vcam(v4l2_path_hint: &str) -> Result<OpenedVcam, VcamError> {
     })
 }
 
-/// Opens a virtual camera sink according to `mode`, falling back from PipeWire to
-/// `v4l2loopback` when `mode` is [`VcamBackendMode::Auto`].
+/// Opens a virtual camera sink according to `mode` and the host OS.
 pub fn open_virtual_camera(
     mode: VcamBackendMode,
     v4l2_path_hint: &str,
 ) -> Result<OpenedVcam, VcamError> {
-    match mode {
-        VcamBackendMode::PipeWire => open_pipewire_vcam(),
-        VcamBackendMode::V4l2 => open_v4l2_vcam(v4l2_path_hint),
-        VcamBackendMode::Auto => match open_pipewire_vcam() {
-            Ok(opened) => Ok(opened),
-            Err(pw_err) => {
-                info!(
-                    error = %pw_err,
-                    "PipeWire virtual camera unavailable; falling back to V4L2 loopback"
-                );
-                open_v4l2_vcam(v4l2_path_hint)
+    #[cfg(target_os = "linux")]
+    {
+        match mode {
+            VcamBackendMode::PipeWire => open_pipewire_vcam(),
+            VcamBackendMode::V4l2 => open_v4l2_vcam(v4l2_path_hint),
+            VcamBackendMode::Auto => match open_pipewire_vcam() {
+                Ok(opened) => Ok(opened),
+                Err(pw_err) => {
+                    info!(
+                        error = %pw_err,
+                        "PipeWire virtual camera unavailable; falling back to V4L2 loopback"
+                    );
+                    open_v4l2_vcam(v4l2_path_hint)
+                }
+            },
+            VcamBackendMode::DirectShow | VcamBackendMode::ObsVirtualCam => {
+                Err(VcamError::DeviceOpen {
+                    path: PathBuf::from(v4l2_path_hint),
+                    details: format!("{} backend is only supported on Windows", mode.label()),
+                })
             }
-        },
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = v4l2_path_hint;
+        windows::open_windows_virtual_camera(mode)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (mode, v4l2_path_hint);
+        Err(VcamError::DeviceOpen {
+            path: PathBuf::from("CamCraft Virtual Camera"),
+            details: "Virtual camera output is not supported on this OS".to_owned(),
+        })
     }
 }
 
+#[cfg(target_os = "linux")]
 fn find_in_path(binary: &str) -> Option<PathBuf> {
     let standard_dirs = ["/usr/bin", "/usr/sbin", "/usr/local/bin", "/usr/local/sbin"];
     for dir in standard_dirs {
@@ -900,6 +964,7 @@ fn find_in_path(binary: &str) -> Option<PathBuf> {
 }
 
 /// Parses the newly created `/dev/videoN` device path printed by `v4l2loopback-ctl add`.
+#[cfg(target_os = "linux")]
 #[must_use]
 pub fn parse_v4l2loopback_ctl_add_output(stdout: &str) -> Option<PathBuf> {
     for line in stdout.lines() {
@@ -912,6 +977,7 @@ pub fn parse_v4l2loopback_ctl_add_output(stdout: &str) -> Option<PathBuf> {
 }
 
 /// Formats a shell-ready `sudo` recovery command from the selected binary and arguments.
+#[cfg(target_os = "linux")]
 #[must_use]
 pub fn format_sudo_recovery_command(program: &str, args: &[&str]) -> String {
     let mut parts = Vec::with_capacity(args.len() + 2);
@@ -928,6 +994,7 @@ pub fn format_sudo_recovery_command(program: &str, args: &[&str]) -> String {
 }
 
 /// Selects the privileged command and arguments to provision a CamCraft V4L2 loopback device.
+#[cfg(target_os = "linux")]
 #[must_use]
 pub fn build_v4l2_enable_command(
     module_loaded: bool,
@@ -968,6 +1035,7 @@ pub fn build_v4l2_enable_command(
 ///
 /// Uses `modprobe v4l2loopback` when the kernel module is unloaded, or falls back to
 /// `v4l2loopback-ctl add` when another app (such as OBS Virtual Camera) already loaded it.
+#[cfg(target_os = "linux")]
 pub fn enable_v4l2loopback_via_pkexec() -> Result<PathBuf, VcamError> {
     if let Some(existing) = find_camcraft_v4l2_device_existing() {
         info!(
@@ -1052,12 +1120,14 @@ mod tests {
         assert_eq!(frame_720p.len(), 1280 * 720 * 3 / 2);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_auto_detect_device() {
         let path = find_camcraft_v4l2_device();
         assert!(path.to_str().unwrap().starts_with("/dev/video"));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_v4l2_loopback_sink_lifecycle() {
         let path = "/dev/video10";
@@ -1160,6 +1230,7 @@ mod tests {
         assert_eq!(reused.capacity(), cap_before);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_write_frame_rejects_invalid_dimensions_and_size() {
         let mut sink = V4l2LoopbackSink::new("/dev/nonexistent_camcraft_video");
@@ -1174,6 +1245,7 @@ mod tests {
         assert!(matches!(bad_size, Err(VcamError::WriteError { .. })));
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_open_capture_only_device_rejected_if_present() {
         let path = "/dev/video0";
@@ -1196,6 +1268,8 @@ mod tests {
         assert_eq!(VcamBackendMode::Auto.label(), "Auto");
         assert_eq!(VcamBackendMode::PipeWire.label(), "PipeWire");
         assert_eq!(VcamBackendMode::V4l2.label(), "V4L2");
+        assert_eq!(VcamBackendMode::DirectShow.label(), "DirectShow");
+        assert_eq!(VcamBackendMode::ObsVirtualCam.label(), "OBS Virtual Cam");
 
         assert_eq!("auto".parse::<VcamBackendMode>(), Ok(VcamBackendMode::Auto));
         assert_eq!(
@@ -1215,9 +1289,18 @@ mod tests {
             "v4l2loopback".parse::<VcamBackendMode>(),
             Ok(VcamBackendMode::V4l2)
         );
+        assert_eq!(
+            "directshow".parse::<VcamBackendMode>(),
+            Ok(VcamBackendMode::DirectShow)
+        );
+        assert_eq!(
+            "obs".parse::<VcamBackendMode>(),
+            Ok(VcamBackendMode::ObsVirtualCam)
+        );
         assert!("unknown".parse::<VcamBackendMode>().is_err());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_open_virtual_camera_fallback_and_path_resolution() {
         assert_eq!(
@@ -1256,6 +1339,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_build_v4l2_enable_command_variants() {
         assert_eq!(
@@ -1307,6 +1391,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_parse_v4l2loopback_ctl_add_output() {
         assert_eq!(
@@ -1324,6 +1409,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_format_sudo_recovery_command() {
         let (mod_prog, mod_args) = build_v4l2_enable_command(false, false);
@@ -1345,6 +1431,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn test_video_device_priority_ordering_and_non_numeric_safety() {
         let mut paths = vec![

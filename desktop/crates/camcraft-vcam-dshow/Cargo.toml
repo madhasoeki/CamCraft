@@ -1,0 +1,14 @@
+[package]
+name = "camcraft-vcam-dshow"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Windows DirectShow virtual camera source filter and shared-memory protocol for CamCraft"
+
+[lib]
+name = "camcraft_vcam_dshow"
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys.workspace = true

@@ -1,4 +1,4 @@
-//! Core receiver pipeline for CamCraft desktop (Linux).
+//! Core receiver pipeline for CamCraft desktop (Linux & Windows).
 //!
 //! Modules follow `docs/DESIGN.md` §3.1 (`net`, `adb`, `client`, `decoder`, `discovery`, `vcam`, `vmic`)
 //! plus `updater` for in-app GitHub Release updates.
@@ -80,10 +80,14 @@ pub mod net {
             mask != 0 && (u32::from(self.ip) & mask) == (u32::from(target) & mask)
         }
 
-        /// Returns `true` for Linux wireless interfaces (`wl*`, e.g. `wlp2s0`, `wlan0`).
+        /// Returns `true` for wireless interfaces (Linux `wl*` or Windows `Wi-Fi` / `WLAN` / `Wireless`).
         #[must_use]
         pub fn is_wireless(&self) -> bool {
-            self.name.starts_with("wl")
+            let lower = self.name.to_ascii_lowercase();
+            lower.starts_with("wl")
+                || lower.contains("wi-fi")
+                || lower.contains("wlan")
+                || lower.contains("wireless")
         }
     }
 
@@ -184,8 +188,118 @@ pub mod net {
         result
     }
 
+    /// Enumerates active, non-loopback IPv4 interfaces on Windows using `GetAdaptersAddresses`.
+    #[cfg(target_os = "windows")]
+    #[must_use]
+    pub fn list_active_ipv4_interfaces() -> Vec<LocalIpv4Interface> {
+        use std::ptr::null_mut;
+        use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+        use windows_sys::Win32::NetworkManagement::IpHelper::{
+            GAA_FLAG_INCLUDE_PREFIX, GetAdaptersAddresses, IF_TYPE_SOFTWARE_LOOPBACK,
+            IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_NO_MULTICAST,
+        };
+        use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+        use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+
+        let mut buf_len: u32 = 16 * 1024;
+        let mut buf = vec![0u8; buf_len as usize];
+
+        for _ in 0..3 {
+            // SAFETY: `buf` has length `buf_len` and receives `IP_ADAPTER_ADDRESSES_LH` structs.
+            let rc = unsafe {
+                GetAdaptersAddresses(
+                    u32::from(AF_INET),
+                    GAA_FLAG_INCLUDE_PREFIX,
+                    null_mut(),
+                    buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>(),
+                    &raw mut buf_len,
+                )
+            };
+            if rc == NO_ERROR {
+                break;
+            }
+            if rc == ERROR_BUFFER_OVERFLOW {
+                buf.resize(buf_len as usize, 0);
+                continue;
+            }
+            return Vec::new();
+        }
+
+        let mut result = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cur = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+
+        while !cur.is_null() {
+            // SAFETY: `cur` points to a valid `IP_ADAPTER_ADDRESSES_LH` node inside `buf`.
+            let adapter = unsafe { &*cur };
+            // SAFETY: `Flags` union field is valid for `IP_ADAPTER_ADDRESSES_LH`.
+            let flags = unsafe { adapter.Anonymous2.Flags };
+            let is_up = adapter.OperStatus == IfOperStatusUp;
+            let is_loopback = adapter.IfType == IF_TYPE_SOFTWARE_LOOPBACK;
+            let is_multicast = (flags & IP_ADAPTER_NO_MULTICAST) == 0;
+
+            if is_up && !is_loopback {
+                let name = if !adapter.FriendlyName.is_null() {
+                    let mut len = 0usize;
+                    // SAFETY: `FriendlyName` is a NUL-terminated UTF-16 string inside `buf`.
+                    while unsafe { *adapter.FriendlyName.add(len) } != 0 && len < 256 {
+                        len += 1;
+                    }
+                    // SAFETY: Bounded NUL-terminated UTF-16 slice inside `buf`.
+                    let slice = unsafe { std::slice::from_raw_parts(adapter.FriendlyName, len) };
+                    String::from_utf16_lossy(slice)
+                } else {
+                    "Ethernet".to_owned()
+                };
+
+                let mut uni = adapter.FirstUnicastAddress;
+                while !uni.is_null() {
+                    // SAFETY: `uni` points to a valid `IP_ADAPTER_UNICAST_ADDRESS_LH` inside `buf`.
+                    let u = unsafe { &*uni };
+                    let sa_ptr = u.Address.lpSockaddr;
+                    if !sa_ptr.is_null()
+                        && (u.Address.iSockaddrLength as usize)
+                            >= std::mem::size_of::<SOCKADDR_IN>()
+                    {
+                        // SAFETY: `sa_ptr` points to at least `size_of::<SOCKADDR_IN>()` bytes.
+                        let family = unsafe { (*sa_ptr).sa_family };
+                        if family == AF_INET {
+                            // SAFETY: `sa_family == AF_INET` guarantees `SOCKADDR_IN` layout.
+                            let sin =
+                                unsafe { std::ptr::read_unaligned(sa_ptr.cast::<SOCKADDR_IN>()) };
+                            // SAFETY: `S_addr` is valid in `sin_addr.S_un`.
+                            let ip_raw = unsafe { sin.sin_addr.S_un.S_addr };
+                            let ip = Ipv4Addr::from(ip_raw.to_ne_bytes());
+                            if !ip.is_loopback() && !ip.is_unspecified() {
+                                let prefix = u.OnLinkPrefixLength.min(32);
+                                let mask_u32 = if prefix == 0 {
+                                    0
+                                } else {
+                                    u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0)
+                                };
+                                let netmask = Ipv4Addr::from(mask_u32);
+                                if seen.insert((name.clone(), ip)) {
+                                    result.push(LocalIpv4Interface {
+                                        name: name.clone(),
+                                        ip,
+                                        netmask,
+                                        is_multicast,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    uni = u.Next;
+                }
+            }
+            cur = adapter.Next;
+        }
+
+        result
+    }
+
     /// Enumerates active, non-loopback IPv4 interfaces on this host.
-    #[cfg(not(unix))]
+    #[cfg(all(not(unix), not(target_os = "windows")))]
     #[must_use]
     pub fn list_active_ipv4_interfaces() -> Vec<LocalIpv4Interface> {
         Vec::new()

@@ -15,10 +15,15 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use camcraft_protocol::FrameFlags;
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError};
+#[cfg(target_os = "linux")]
 use ffmpeg_next::codec::flag::Flags as CodecFlags;
+#[cfg(target_os = "linux")]
 use ffmpeg_next::software::scaling::{Context as ScaleContext, flag::Flags as ScaleFlags};
+#[cfg(target_os = "linux")]
 use ffmpeg_next::util::error::EAGAIN;
+#[cfg(target_os = "linux")]
 use ffmpeg_next::util::format::Pixel;
+#[cfg(target_os = "linux")]
 use ffmpeg_next::util::frame::video::Video as VideoFrame;
 use thiserror::Error;
 use tracing::{debug, info, trace, warn};
@@ -45,8 +50,10 @@ pub use crate::decoder_recovery::{
     KEYFRAME_REQUEST_COOLDOWN, KeyframeRecoveryTracker, KeyframeRequestReason, MAX_EMPTY_P_FRAMES,
     MAX_INTER_FRAME_GAP_US, PreDecodeAction,
 };
+pub use crate::decoder_transform::VideoTransform;
+#[cfg(target_os = "linux")]
 pub use crate::decoder_transform::{
-    VideoTransform, copy_contiguous_rgba, copy_contiguous_yuv420p, copy_transformed_yuv420p,
+    copy_contiguous_rgba, copy_contiguous_yuv420p, copy_transformed_yuv420p,
     extract_contiguous_rgba, extract_contiguous_yuv420p,
 };
 
@@ -60,8 +67,12 @@ pub fn bounded_video_channel<T>() -> (crossbeam_channel::Sender<T>, crossbeam_ch
 /// Errors that can occur during H.264 video decoding and color conversion.
 #[derive(Debug, Error)]
 pub enum DecoderError {
+    #[cfg(target_os = "linux")]
     #[error("FFmpeg error: {0}")]
     Ffmpeg(#[from] ffmpeg_next::Error),
+
+    #[error("Video decoder backend error: {0}")]
+    Backend(String),
 
     #[error("H.264 decoder not found in FFmpeg")]
     CodecNotFound,
@@ -278,6 +289,7 @@ pub enum DecoderCommand {
     Stop,
 }
 
+#[cfg(target_os = "linux")]
 struct CachedScaler {
     ctx: ScaleContext,
     dst_frame: VideoFrame,
@@ -285,6 +297,7 @@ struct CachedScaler {
     dst_height: u32,
 }
 
+#[cfg(target_os = "linux")]
 struct FrameConverter {
     yuv_scaler: Option<CachedScaler>,
     rgba_scaler: Option<CachedScaler>,
@@ -295,6 +308,7 @@ struct FrameConverter {
     rgba_scaler_rebuilds: usize,
 }
 
+#[cfg(target_os = "linux")]
 impl FrameConverter {
     fn new(enable_rgba: bool) -> Self {
         Self {
@@ -432,6 +446,7 @@ impl FrameConverter {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn get_or_init_scaler(
     slot: &mut Option<CachedScaler>,
     src_format: Pixel,
@@ -489,6 +504,7 @@ fn get_or_init_scaler(
 }
 
 /// Core H.264 video decoder wrapping FFmpeg `libavcodec` and `libswscale`.
+#[cfg(target_os = "linux")]
 pub struct H264Decoder {
     decoder: ffmpeg_next::codec::decoder::Video,
     converter: FrameConverter,
@@ -502,6 +518,7 @@ pub struct H264Decoder {
     last_is_keyframe: bool,
 }
 
+#[cfg(target_os = "linux")]
 fn try_create_vaapi_device_ctx() -> Option<*mut ffmpeg_next::ffi::AVBufferRef> {
     if let Ok(val) = std::env::var("CAMCRAFT_DISABLE_HWDEC")
         && (val == "1" || val.eq_ignore_ascii_case("true"))
@@ -528,6 +545,7 @@ fn try_create_vaapi_device_ctx() -> Option<*mut ffmpeg_next::ffi::AVBufferRef> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn transfer_hw_frame_if_needed(
     raw_frame: &VideoFrame,
     sw_frame: &mut VideoFrame,
@@ -555,6 +573,7 @@ fn transfer_hw_frame_if_needed(
     Ok(true)
 }
 
+#[cfg(target_os = "linux")]
 impl H264Decoder {
     /// Creates and configures a new low-delay H.264 video decoder with default
     /// thread count (`2`) and fast decode flags.
@@ -936,6 +955,436 @@ impl H264Decoder {
     /// so a reconnected stream initializes cleanly from fresh `VIDEO_CONFIG` parameter sets.
     pub fn reset_for_reconnect(&mut self) {
         self.decoder.flush();
+        self.cached_config.clear();
+        self.pending_config = false;
+    }
+}
+
+/// Core H.264 video decoder backed by OpenH264 on Windows (zero external FFmpeg SDK required).
+#[cfg(target_os = "windows")]
+pub struct H264Decoder {
+    decoder: openh264::decoder::Decoder,
+    enable_rgba: bool,
+    cached_config: Vec<u8>,
+    pending_config: bool,
+    packet_scratch: Vec<u8>,
+    yuv_scratch: Vec<u8>,
+    rgba_scratch: Vec<u8>,
+    last_pts_us: u64,
+    last_is_keyframe: bool,
+}
+
+#[cfg(target_os = "windows")]
+impl H264Decoder {
+    fn create_openh264_decoder() -> Result<openh264::decoder::Decoder, DecoderError> {
+        let cfg = openh264::decoder::DecoderConfig::new()
+            .debug(false)
+            .flush_after_decode(openh264::decoder::Flush::NoFlush);
+        openh264::decoder::Decoder::with_api_config(openh264::OpenH264API::from_source(), cfg)
+            .map_err(|e| DecoderError::Backend(format!("OpenH264 init failed: {e}")))
+    }
+
+    /// Creates and configures a new low-delay H.264 video decoder.
+    pub fn new(enable_rgba: bool) -> Result<Self, DecoderError> {
+        Self::with_options(DecoderOptions {
+            enable_rgba,
+            ..DecoderOptions::default()
+        })
+    }
+
+    /// Creates and configures a new low-delay H.264 video decoder with explicit [`DecoderOptions`].
+    pub fn with_options(opts: DecoderOptions) -> Result<Self, DecoderError> {
+        let decoder = Self::create_openh264_decoder()?;
+        debug!("H.264 OpenH264 software video decoder initialized for Windows");
+        Ok(Self {
+            decoder,
+            enable_rgba: opts.enable_rgba,
+            cached_config: Vec::new(),
+            pending_config: false,
+            packet_scratch: Vec::new(),
+            yuv_scratch: Vec::new(),
+            rgba_scratch: Vec::new(),
+            last_pts_us: 0,
+            last_is_keyframe: false,
+        })
+    }
+
+    /// Returns `true` if hardware acceleration is active (`false` for OpenH264 software decode).
+    #[must_use]
+    pub const fn is_hardware_accelerated(&self) -> bool {
+        false
+    }
+
+    /// Caches a `VIDEO_CONFIG` packet containing SPS/PPS Annex-B NAL units so it is
+    /// prepended to the next video Access Unit.
+    pub fn decode_config(&mut self, pts_us: u64, data: &[u8]) -> Result<(), DecoderError> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        debug!(
+            bytes = data.len(),
+            pts_us, "Caching VIDEO_CONFIG SPS/PPS for next H.264 Access Unit"
+        );
+        self.cached_config.clear();
+        self.cached_config.extend_from_slice(data);
+        self.pending_config = true;
+        Ok(())
+    }
+
+    fn prepare_access_unit(&mut self, pts_us: u64, is_keyframe: bool, data: &[u8]) -> bool {
+        self.last_pts_us = pts_us;
+        self.last_is_keyframe = is_keyframe;
+        if self.pending_config && !self.cached_config.is_empty() {
+            self.packet_scratch.clear();
+            self.packet_scratch.extend_from_slice(&self.cached_config);
+            self.packet_scratch.extend_from_slice(data);
+            self.pending_config = false;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Feeds a `VIDEO_FRAME` packet and invokes `on_frame` for each decoded frame without
+    /// allocating new pixel buffers in steady state.
+    pub fn decode_frame_with<F>(
+        &mut self,
+        pts_us: u64,
+        is_keyframe: bool,
+        data: &[u8],
+        mut on_frame: F,
+    ) -> Result<(), DecoderError>
+    where
+        F: FnMut(DecodedFrameRef<'_>),
+    {
+        if data.is_empty() {
+            return Ok(());
+        }
+
+        let decode_start = Instant::now();
+        let use_scratch = self.prepare_access_unit(pts_us, is_keyframe, data);
+        let au_bytes = if use_scratch {
+            self.packet_scratch.as_slice()
+        } else {
+            data
+        };
+
+        let mut nal_iter = openh264::nal_units(au_bytes).peekable();
+        let mut nal_seen = false;
+        while let Some(nal) = nal_iter.next() {
+            nal_seen = true;
+            let flush = if nal_iter.peek().is_none() {
+                openh264::decoder::Flush::Flush
+            } else {
+                openh264::decoder::Flush::NoFlush
+            };
+            let decode_opts = openh264::decoder::DecodeOptions::new().flush_after_decode(flush);
+            let maybe_yuv = self
+                .decoder
+                .decode_with_options(nal, decode_opts)
+                .map_err(|e| DecoderError::CorruptedFrame(e.to_string()))?;
+
+            if let Some(yuv) = maybe_yuv {
+                use openh264::formats::YUVSource;
+                let (w, h) = yuv.dimensions();
+                let (y_stride, u_stride, v_stride) = yuv.strides();
+                let w_u32 = w as u32;
+                let h_u32 = h as u32;
+                crate::decoder_transform::copy_contiguous_yuv420p_planes(
+                    yuv.y(),
+                    y_stride,
+                    yuv.u(),
+                    u_stride,
+                    yuv.v(),
+                    v_stride,
+                    w_u32,
+                    h_u32,
+                    &mut self.yuv_scratch,
+                );
+                let has_rgba = if self.enable_rgba {
+                    crate::decoder_transform::convert_yuv420p_planes_to_rgba_scaled(
+                        yuv.y(),
+                        y_stride,
+                        yuv.u(),
+                        u_stride,
+                        yuv.v(),
+                        v_stride,
+                        w_u32,
+                        h_u32,
+                        w_u32,
+                        h_u32,
+                        &mut self.rgba_scratch,
+                    );
+                    true
+                } else {
+                    false
+                };
+
+                let decode_time_ms = decode_start.elapsed().as_secs_f32() * 1000.0;
+                on_frame(DecodedFrameRef {
+                    width: w_u32,
+                    height: h_u32,
+                    pts_us,
+                    is_keyframe,
+                    decode_time_ms,
+                    yuv420p: self.yuv_scratch.as_slice(),
+                    rgba: has_rgba.then_some(self.rgba_scratch.as_slice()),
+                });
+            }
+        }
+
+        if !nal_seen {
+            return Err(DecoderError::CorruptedFrame(
+                "H.264 access unit contained no Annex-B NAL units".to_owned(),
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Decodes a `VIDEO_FRAME`, emits contiguous `YUV420P` immediately to `on_yuv`,
+    /// and builds a downscaled RGBA [`PreviewFrame`] only when `preview_max_width()` returns
+    /// `Some(max_width)`.
+    pub fn decode_yuv_and_optional_preview<FYuv, FPreview>(
+        &mut self,
+        pts_us: u64,
+        is_keyframe: bool,
+        data: &[u8],
+        on_yuv: FYuv,
+        preview_max_width: impl FnMut() -> Option<u32>,
+        on_preview: FPreview,
+    ) -> Result<(), DecoderError>
+    where
+        FYuv: FnMut(u32, u32, &[u8], f32),
+        FPreview: FnMut(PreviewFrame),
+    {
+        self.decode_yuv_transformed_and_optional_preview(
+            pts_us,
+            is_keyframe,
+            VideoTransform::default(),
+            data,
+            on_yuv,
+            preview_max_width,
+            Vec::new,
+            on_preview,
+        )
+    }
+
+    /// Decodes a `VIDEO_FRAME`, applies `transform` when packing contiguous `YUV420P`,
+    /// and builds a raw downscaled RGBA [`PreviewFrame`] using a buffer supplied by `take_preview_buf`
+    /// only when `preview_max_width()` returns `Some(max_width)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decode_yuv_transformed_and_optional_preview<FYuv, FBuf, FPreview>(
+        &mut self,
+        pts_us: u64,
+        is_keyframe: bool,
+        transform: VideoTransform,
+        data: &[u8],
+        mut on_yuv: FYuv,
+        mut preview_max_width: impl FnMut() -> Option<u32>,
+        mut take_preview_buf: FBuf,
+        mut on_preview: FPreview,
+    ) -> Result<(), DecoderError>
+    where
+        FYuv: FnMut(u32, u32, &[u8], f32),
+        FBuf: FnMut() -> Vec<u8>,
+        FPreview: FnMut(PreviewFrame),
+    {
+        if data.is_empty() {
+            return Ok(());
+        }
+
+        let decode_start = Instant::now();
+        let use_scratch = self.prepare_access_unit(pts_us, is_keyframe, data);
+        let au_bytes = if use_scratch {
+            self.packet_scratch.as_slice()
+        } else {
+            data
+        };
+
+        let mut nal_iter = openh264::nal_units(au_bytes).peekable();
+        let mut nal_seen = false;
+        while let Some(nal) = nal_iter.next() {
+            nal_seen = true;
+            let flush = if nal_iter.peek().is_none() {
+                openh264::decoder::Flush::Flush
+            } else {
+                openh264::decoder::Flush::NoFlush
+            };
+            let decode_opts = openh264::decoder::DecodeOptions::new().flush_after_decode(flush);
+            let maybe_yuv = self
+                .decoder
+                .decode_with_options(nal, decode_opts)
+                .map_err(|e| DecoderError::CorruptedFrame(e.to_string()))?;
+
+            if let Some(yuv) = maybe_yuv {
+                use openh264::formats::YUVSource;
+                let (w, h) = yuv.dimensions();
+                let (y_stride, u_stride, v_stride) = yuv.strides();
+                let source_width = w as u32;
+                let source_height = h as u32;
+
+                let (out_w, out_h) = crate::decoder_transform::copy_transformed_yuv420p_planes(
+                    yuv.y(),
+                    y_stride,
+                    yuv.u(),
+                    u_stride,
+                    yuv.v(),
+                    v_stride,
+                    source_width,
+                    source_height,
+                    transform,
+                    &mut self.yuv_scratch,
+                );
+                let decode_time_ms = decode_start.elapsed().as_secs_f32() * 1000.0;
+
+                let preview = if let Some(max_width) = preview_max_width() {
+                    let (preview_width, preview_height) =
+                        compute_preview_dimensions(source_width, source_height, max_width);
+                    let mut rgba_buf = take_preview_buf();
+                    crate::decoder_transform::convert_yuv420p_planes_to_rgba_scaled(
+                        yuv.y(),
+                        y_stride,
+                        yuv.u(),
+                        u_stride,
+                        yuv.v(),
+                        v_stride,
+                        source_width,
+                        source_height,
+                        preview_width,
+                        preview_height,
+                        &mut rgba_buf,
+                    );
+                    Some(PreviewFrame {
+                        source_width,
+                        source_height,
+                        preview_width,
+                        preview_height,
+                        decode_time_ms,
+                        rgba: rgba_buf,
+                    })
+                } else {
+                    None
+                };
+
+                on_yuv(out_w, out_h, self.yuv_scratch.as_slice(), decode_time_ms);
+                if let Some(frame) = preview {
+                    on_preview(frame);
+                }
+            }
+        }
+
+        if !nal_seen {
+            return Err(DecoderError::CorruptedFrame(
+                "H.264 access unit contained no Annex-B NAL units".to_owned(),
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// Feeds a `VIDEO_FRAME` packet and returns owned decoded frames.
+    pub fn decode_frame(
+        &mut self,
+        pts_us: u64,
+        is_keyframe: bool,
+        data: &[u8],
+    ) -> Result<Vec<DecodedFrame>, DecoderError> {
+        let mut out_frames = Vec::new();
+        self.decode_frame_with(pts_us, is_keyframe, data, |frame| {
+            out_frames.push(frame.to_owned_frame());
+        })?;
+        Ok(out_frames)
+    }
+
+    /// Flushes any pending frames in the decoder pipeline into `on_frame`.
+    pub fn flush_with<F>(&mut self, mut on_frame: F) -> Result<(), DecoderError>
+    where
+        F: FnMut(DecodedFrameRef<'_>),
+    {
+        let mut flushed_buffers = Vec::new();
+        if let Ok(frames) = self.decoder.flush_remaining() {
+            use openh264::formats::YUVSource;
+            for yuv in frames {
+                let (w, h) = yuv.dimensions();
+                let (y_stride, u_stride, v_stride) = yuv.strides();
+                let w_u32 = w as u32;
+                let h_u32 = h as u32;
+                let mut yuv_buf = Vec::new();
+                crate::decoder_transform::copy_contiguous_yuv420p_planes(
+                    yuv.y(),
+                    y_stride,
+                    yuv.u(),
+                    u_stride,
+                    yuv.v(),
+                    v_stride,
+                    w_u32,
+                    h_u32,
+                    &mut yuv_buf,
+                );
+                let rgba_buf = if self.enable_rgba {
+                    let mut buf = Vec::new();
+                    crate::decoder_transform::convert_yuv420p_planes_to_rgba_scaled(
+                        yuv.y(),
+                        y_stride,
+                        yuv.u(),
+                        u_stride,
+                        yuv.v(),
+                        v_stride,
+                        w_u32,
+                        h_u32,
+                        w_u32,
+                        h_u32,
+                        &mut buf,
+                    );
+                    Some(buf)
+                } else {
+                    None
+                };
+                flushed_buffers.push((w_u32, h_u32, yuv_buf, rgba_buf));
+            }
+        }
+
+        for (w, h, yuv_buf, rgba_buf) in flushed_buffers {
+            on_frame(DecodedFrameRef {
+                width: w,
+                height: h,
+                pts_us: self.last_pts_us,
+                is_keyframe: self.last_is_keyframe,
+                decode_time_ms: 0.0,
+                yuv420p: &yuv_buf,
+                rgba: rgba_buf.as_deref(),
+            });
+        }
+
+        if !self.cached_config.is_empty() {
+            self.pending_config = true;
+        }
+        Ok(())
+    }
+
+    /// Flushes any pending frames in the decoder pipeline and returns owned decoded frames.
+    pub fn flush(&mut self) -> Result<Vec<DecodedFrame>, DecoderError> {
+        let mut out_frames = Vec::new();
+        self.flush_with(|frame| {
+            out_frames.push(frame.to_owned_frame());
+        })?;
+        Ok(out_frames)
+    }
+
+    /// Resets decoder state after a decode error and re-arms cached SPS/PPS config.
+    pub fn reset_after_error(&mut self) {
+        if let Ok(fresh) = Self::create_openh264_decoder() {
+            self.decoder = fresh;
+        }
+        self.pending_config = !self.cached_config.is_empty();
+    }
+
+    /// Resets decoder state and clears cached SPS/PPS configuration when entering standby.
+    pub fn reset_for_reconnect(&mut self) {
+        if let Ok(fresh) = Self::create_openh264_decoder() {
+            self.decoder = fresh;
+        }
         self.cached_config.clear();
         self.pending_config = false;
     }
@@ -1615,6 +2064,7 @@ mod tests {
         let rgba_1 = frames_1[0].rgba.as_ref().expect("RGBA should be enabled");
         assert_eq!(rgba_1.len(), 64 * 64 * 4);
         assert!(rgba_1[0] > 200 && rgba_1[1] < 30 && rgba_1[2] < 30 && rgba_1[3] == 255);
+        #[cfg(target_os = "linux")]
         assert_eq!(dec.converter.rgba_scaler_rebuilds, 1);
 
         let frames_2 = dec.decode_frame(2_000, true, IDR_64X64_RED).unwrap();
@@ -1622,6 +2072,7 @@ mod tests {
         assert_eq!(frames_2[0].width, 64);
         assert_eq!(frames_2[0].height, 64);
         // Scaler must NOT be rebuilt for subsequent frames of identical format/dimensions
+        #[cfg(target_os = "linux")]
         assert_eq!(dec.converter.rgba_scaler_rebuilds, 1);
 
         // Resolution switch: 32x32 blue
@@ -1635,6 +2086,7 @@ mod tests {
         let rgba_3 = frames_3[0].rgba.as_ref().expect("RGBA should be enabled");
         assert_eq!(rgba_3.len(), 32 * 32 * 4);
         assert!(rgba_3[0] < 30 && rgba_3[1] < 30 && rgba_3[2] > 200 && rgba_3[3] == 255);
+        #[cfg(target_os = "linux")]
         assert_eq!(dec.converter.rgba_scaler_rebuilds, 2);
     }
 
@@ -1982,6 +2434,7 @@ mod tests {
         assert!(!sender.push_frame(100_000, false, payload).unwrap());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn h264_decoder_avoids_yuv_swscale_for_planar_420_streams() {
         let mut dec = H264Decoder::new(false).expect("H264Decoder should init");
@@ -2050,6 +2503,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn copy_transformed_yuv420p_exact_pixels_for_all_transforms() {
         let mut frame = VideoFrame::new(Pixel::YUV420P, 8, 4);

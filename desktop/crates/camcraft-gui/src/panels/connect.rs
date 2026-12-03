@@ -2,7 +2,9 @@ use camcraft_core::vcam::VcamBackendMode;
 use eframe::egui::{self, Stroke, Vec2};
 
 use crate::CamCraftApp;
-use crate::session::{GuiCommand, PerformanceProfile, UpdateUiState, UsbTransportMode};
+#[cfg(target_os = "linux")]
+use crate::session::UsbTransportMode;
+use crate::session::{GuiCommand, PerformanceProfile, UpdateUiState};
 use crate::theme::{
     self, COLOR_ACCENT_BLUE, COLOR_BG_STAGE, COLOR_BORDER_SUBTLE, COLOR_STATUS_AMBER,
     COLOR_STATUS_EMERALD, COLOR_STATUS_ROSE, COLOR_SURFACE_ELEVATED, COLOR_TEXT_MUTED,
@@ -16,47 +18,76 @@ pub(super) fn render_connect_tab(app: &mut CamCraftApp, ui: &mut egui::Ui) {
         ui.add_space(8.0);
 
         ui.add_enabled_ui(!app.is_busy(), |ui| {
-            theme::field_label(ui, "USB Transport");
-            theme::segmented_tab_proportional(
-                ui,
-                &mut app.usb_transport,
-                &[
-                    (
-                        UsbTransportMode::DirectAoa,
-                        UsbTransportMode::DirectAoa.label(),
-                    ),
-                    (
-                        UsbTransportMode::LegacyAdb,
-                        UsbTransportMode::LegacyAdb.label(),
-                    ),
-                ],
-            );
-            ui.add_space(8.0);
+            #[cfg(target_os = "linux")]
+            {
+                theme::field_label(ui, "USB Transport");
+                theme::segmented_tab_proportional(
+                    ui,
+                    &mut app.usb_transport,
+                    &[
+                        (
+                            UsbTransportMode::DirectAoa,
+                            UsbTransportMode::DirectAoa.label(),
+                        ),
+                        (
+                            UsbTransportMode::LegacyAdb,
+                            UsbTransportMode::LegacyAdb.label(),
+                        ),
+                    ],
+                );
+                ui.add_space(8.0);
 
-            let (usb_label, usb_tooltip) = match app.usb_transport {
-                UsbTransportMode::DirectAoa => (
-                    "Connect via USB (Plug & Play)",
-                    "Connects directly over USB AOA (no Developer Options or USB Debugging needed)",
-                ),
-                UsbTransportMode::LegacyAdb => (
-                    "Connect via USB (ADB)",
-                    "Runs adb forward tcp:9876 tcp:9876 and connects",
-                ),
-            };
-            let usb_resp = theme::icon_action_button(
-                ui,
-                StudioIcon::Usb,
-                usb_label,
-                COLOR_ACCENT_BLUE,
-                COLOR_TEXT_PRIMARY,
-                Vec2::new(ui.available_width(), 32.0),
-            )
-            .on_hover_text(usb_tooltip);
-            if usb_resp.clicked() {
-                app.connect_usb();
+                let (usb_label, usb_tooltip) = match app.usb_transport {
+                    UsbTransportMode::DirectAoa => (
+                        "Connect via USB (Plug & Play)",
+                        "Connects directly over USB AOA (no Developer Options or USB Debugging needed)",
+                    ),
+                    UsbTransportMode::LegacyAdb => (
+                        "Connect via USB (ADB)",
+                        "Runs adb forward tcp:9876 tcp:9876 and connects",
+                    ),
+                };
+                let usb_resp = theme::icon_action_button(
+                    ui,
+                    StudioIcon::Usb,
+                    usb_label,
+                    COLOR_ACCENT_BLUE,
+                    COLOR_TEXT_PRIMARY,
+                    Vec2::new(ui.available_width(), 32.0),
+                )
+                .on_hover_text(usb_tooltip);
+                if usb_resp.clicked() {
+                    app.connect_usb();
+                }
+            }
+
+            #[cfg(target_os = "windows")]
+            {
+                theme::field_label(ui, "USB Transport (ADB Tunnel)");
+                let usb_resp = theme::icon_action_button(
+                    ui,
+                    StudioIcon::Usb,
+                    "Connect USB (ADB)",
+                    COLOR_ACCENT_BLUE,
+                    COLOR_TEXT_PRIMARY,
+                    Vec2::new(ui.available_width(), 32.0),
+                )
+                .on_hover_text(
+                    "Runs adb forward tcp:9876 tcp:9876 and connects (enable USB Debugging on Android)",
+                );
+                if usb_resp.clicked() {
+                    app.connect_usb();
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("Enable USB Debugging on Android when connecting via USB.")
+                        .color(COLOR_TEXT_MUTED)
+                        .small(),
+                );
             }
         });
 
+        #[cfg(target_os = "linux")]
         render_usb_access_callout(app, ui);
 
         ui.add_space(10.0);
@@ -277,6 +308,7 @@ pub(super) fn render_connect_tab(app: &mut CamCraftApp, ui: &mut egui::Ui) {
     render_updates_card(app, ui);
 }
 
+#[cfg(target_os = "linux")]
 fn render_usb_access_callout(app: &mut CamCraftApp, ui: &mut egui::Ui) {
     let show_callout = app.should_show_grant_usb_access() || app.udev_install_feedback.is_some();
     if !show_callout {
@@ -361,74 +393,207 @@ fn render_vcam_section(app: &mut CamCraftApp, ui: &mut egui::Ui) {
         theme::section_title(ui, "Virtual Camera & Resilience");
         ui.add_space(6.0);
 
-        theme::field_label(ui, "Virtual Camera Backend");
-        ui.add_enabled_ui(!app.is_busy(), |ui| {
-            theme::segmented_tab_proportional(
-                ui,
-                &mut app.vcam_backend,
-                &[
-                    (VcamBackendMode::Auto, "Auto (PipeWire)"),
-                    (VcamBackendMode::PipeWire, "PipeWire"),
-                    (VcamBackendMode::V4l2, "Legacy V4L2"),
-                ],
-            );
-        });
-        ui.add_space(4.0);
-
-        let hint_text = match app.vcam_backend {
-            VcamBackendMode::Auto if !app.pipewire_unavailable => {
-                "Zero-setup PipeWire virtual camera enabled (falls back to V4L2 if needed)."
-            }
-            VcamBackendMode::PipeWire if !app.pipewire_unavailable => {
-                "Uses native PipeWire Video/Source sink (no kernel module needed)."
-            }
-            VcamBackendMode::Auto | VcamBackendMode::PipeWire => {
-                "PipeWire virtual camera unavailable on this host — configure Legacy V4L2 below."
-            }
-            VcamBackendMode::V4l2 => "Uses legacy v4l2loopback kernel device (/dev/video*).",
-        };
-        ui.label(
-            egui::RichText::new(hint_text)
-                .color(
-                    if app.pipewire_unavailable && app.vcam_backend != VcamBackendMode::V4l2 {
-                        COLOR_STATUS_AMBER
-                    } else {
-                        COLOR_TEXT_MUTED
-                    },
-                )
-                .small(),
-        );
-
-        if app.should_show_legacy_v4l2_controls() {
-            ui.add_space(8.0);
-            theme::field_label(ui, "V4L2 Loopback Device");
+        #[cfg(target_os = "linux")]
+        {
+            theme::field_label(ui, "Virtual Camera Backend");
             ui.add_enabled_ui(!app.is_busy(), |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.vcam_device).desired_width(f32::INFINITY),
+                theme::segmented_tab_proportional(
+                    ui,
+                    &mut app.vcam_backend,
+                    &[
+                        (VcamBackendMode::Auto, "Auto (PipeWire)"),
+                        (VcamBackendMode::PipeWire, "PipeWire"),
+                        (VcamBackendMode::V4l2, "Legacy V4L2"),
+                    ],
                 );
             });
+            ui.add_space(4.0);
+
+            let hint_text = match app.vcam_backend {
+                VcamBackendMode::Auto if !app.pipewire_unavailable => {
+                    "Zero-setup PipeWire virtual camera enabled (falls back to V4L2 if needed)."
+                }
+                VcamBackendMode::PipeWire if !app.pipewire_unavailable => {
+                    "Uses native PipeWire Video/Source sink (no kernel module needed)."
+                }
+                VcamBackendMode::Auto | VcamBackendMode::PipeWire => {
+                    "PipeWire virtual camera unavailable on this host — configure Legacy V4L2 below."
+                }
+                VcamBackendMode::V4l2 => "Uses legacy v4l2loopback kernel device (/dev/video*).",
+                VcamBackendMode::DirectShow | VcamBackendMode::ObsVirtualCam => {
+                    "Windows virtual camera backend selected."
+                }
+            };
+            ui.label(
+                egui::RichText::new(hint_text)
+                    .color(
+                        if app.pipewire_unavailable && app.vcam_backend != VcamBackendMode::V4l2 {
+                            COLOR_STATUS_AMBER
+                        } else {
+                            COLOR_TEXT_MUTED
+                        },
+                    )
+                    .small(),
+            );
+
+            if app.should_show_legacy_v4l2_controls() {
+                ui.add_space(8.0);
+                theme::field_label(ui, "V4L2 Loopback Device");
+                ui.add_enabled_ui(!app.is_busy(), |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.vcam_device)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+                ui.add_space(6.0);
+                ui.add_enabled_ui(!app.is_busy() && !app.enabling_v4l2, |ui| {
+                    let btn_label = if app.enabling_v4l2 {
+                        "Enabling Legacy V4L2..."
+                    } else {
+                        "Enable Legacy V4L2 (Polkit)"
+                    };
+                    if theme::icon_action_button(
+                        ui,
+                        StudioIcon::Camera,
+                        btn_label,
+                        COLOR_SURFACE_ELEVATED,
+                        COLOR_TEXT_PRIMARY,
+                        Vec2::new(ui.available_width(), 28.0),
+                    )
+                    .on_hover_text("Runs pkexec modprobe v4l2loopback on /dev/video10")
+                    .clicked()
+                    {
+                        app.enable_legacy_v4l2();
+                    }
+                });
+                if let Some((ok, ref msg)) = app.v4l2_enable_feedback {
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(msg)
+                            .color(if ok {
+                                COLOR_STATUS_EMERALD
+                            } else {
+                                COLOR_STATUS_ROSE
+                            })
+                            .small(),
+                    );
+                }
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            theme::field_label(ui, "Virtual Camera Backend");
+            ui.add_enabled_ui(!app.is_busy(), |ui| {
+                theme::segmented_tab_proportional(
+                    ui,
+                    &mut app.vcam_backend,
+                    &[
+                        (VcamBackendMode::Auto, "Auto"),
+                        (VcamBackendMode::DirectShow, "DirectShow"),
+                        (VcamBackendMode::ObsVirtualCam, "OBS Virtual Cam"),
+                    ],
+                );
+            });
+            ui.add_space(4.0);
+
+            let hint_text = match app.vcam_backend {
+                VcamBackendMode::Auto => {
+                    "Prefers standalone CamCraft DirectShow camera; falls back to OBS Virtual Camera."
+                }
+                VcamBackendMode::DirectShow => {
+                    "Uses standalone CamCraft Virtual Camera COM filter (no OBS needed)."
+                }
+                VcamBackendMode::ObsVirtualCam => {
+                    "Outputs to OBS Virtual Camera shared memory (requires OBS 30+ installed)."
+                }
+                _ => "Select Auto, DirectShow, or OBS Virtual Cam.",
+            };
+            ui.label(
+                egui::RichText::new(hint_text)
+                    .color(COLOR_TEXT_MUTED)
+                    .small(),
+            );
+
             ui.add_space(6.0);
-            ui.add_enabled_ui(!app.is_busy() && !app.enabling_v4l2, |ui| {
-                let btn_label = if app.enabling_v4l2 {
-                    "Enabling Legacy V4L2..."
+            egui::Frame::new()
+                .fill(COLOR_BG_STAGE)
+                .stroke(Stroke::new(1.0, COLOR_BORDER_SUBTLE))
+                .corner_radius(6.0)
+                .inner_margin(8.0)
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        theme::field_label(ui, "CamCraft Virtual Camera");
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                let (txt, dot) = if app.dshow_registered {
+                                    ("Registered", COLOR_STATUS_EMERALD)
+                                } else {
+                                    ("Not Registered", COLOR_STATUS_AMBER)
+                                };
+                                theme::pill_badge_dot(
+                                    ui,
+                                    txt,
+                                    dot,
+                                    COLOR_TEXT_SECONDARY,
+                                    COLOR_SURFACE_ELEVATED,
+                                );
+                            },
+                        );
+                    });
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        theme::field_label(ui, "OBS Virtual Camera");
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                let (txt, dot) = if app.obs_vcam_installed {
+                                    ("Installed", COLOR_STATUS_EMERALD)
+                                } else {
+                                    ("Not Found", COLOR_TEXT_MUTED)
+                                };
+                                theme::pill_badge_dot(
+                                    ui,
+                                    txt,
+                                    dot,
+                                    COLOR_TEXT_SECONDARY,
+                                    COLOR_SURFACE_ELEVATED,
+                                );
+                            },
+                        );
+                    });
+                });
+
+            ui.add_space(6.0);
+            ui.add_enabled_ui(!app.is_busy() && !app.registering_dshow, |ui| {
+                let btn_label = if app.registering_dshow {
+                    "Registering Virtual Camera..."
+                } else if app.dshow_registered {
+                    "Re-register CamCraft Virtual Camera (Admin)"
                 } else {
-                    "Enable Legacy V4L2 (Polkit)"
+                    "Register CamCraft Virtual Camera (Admin)"
                 };
                 if theme::icon_action_button(
                     ui,
                     StudioIcon::Camera,
                     btn_label,
-                    COLOR_SURFACE_ELEVATED,
+                    if app.dshow_registered {
+                        COLOR_SURFACE_ELEVATED
+                    } else {
+                        COLOR_ACCENT_BLUE
+                    },
                     COLOR_TEXT_PRIMARY,
                     Vec2::new(ui.available_width(), 28.0),
                 )
-                .on_hover_text("Runs pkexec modprobe v4l2loopback on /dev/video10")
+                .on_hover_text("Registers camcraft_vcam_dshow.dll via elevated regsvr32")
                 .clicked()
                 {
-                    app.enable_legacy_v4l2();
+                    app.register_windows_vcam();
                 }
             });
-            if let Some((ok, ref msg)) = app.v4l2_enable_feedback {
+            if let Some((ok, ref msg)) = app.dshow_register_feedback {
                 ui.add_space(4.0);
                 ui.label(
                     egui::RichText::new(msg)

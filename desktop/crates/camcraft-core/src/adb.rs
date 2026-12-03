@@ -3,9 +3,21 @@
 //! Provides utilities to verify ADB installation, discover connected Android devices,
 //! and configure local TCP port forwarding (`adb forward tcp:9876 tcp:9876`).
 
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::process::Command;
 use thiserror::Error;
 use tracing::{debug, info, warn};
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn adb_command() -> Command {
+    let mut cmd = Command::new("adb");
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
 
 /// Errors that can occur during ADB operations.
 #[derive(Debug, Error)]
@@ -141,7 +153,7 @@ pub fn parse_adb_devices_output(output: &str) -> Vec<AdbDevice> {
 /// Returns the ADB version string on success.
 pub fn check_adb_available() -> Result<String, AdbError> {
     debug!("Checking ADB availability in PATH");
-    let output = Command::new("adb")
+    let output = adb_command()
         .arg("version")
         .output()
         .map_err(AdbError::NotFound)?;
@@ -162,7 +174,7 @@ pub fn check_adb_available() -> Result<String, AdbError> {
 /// Lists all currently connected Android devices and their authorization states.
 pub fn list_devices() -> Result<Vec<AdbDevice>, AdbError> {
     debug!("Querying connected devices via `adb devices -l`");
-    let output = Command::new("adb")
+    let output = adb_command()
         .args(["devices", "-l"])
         .output()
         .map_err(AdbError::NotFound)?;
@@ -255,7 +267,7 @@ pub fn setup_adb_forward(
     let forward_arg = format!("tcp:{host_port}");
     let device_arg = format!("tcp:{device_port}");
 
-    let mut cmd = Command::new("adb");
+    let mut cmd = adb_command();
     cmd.args([
         "-s",
         &target_device.serial,
@@ -297,7 +309,7 @@ pub fn setup_adb_forward(
 
 /// Removes a previously configured ADB port forward on `host_port`.
 pub fn remove_adb_forward(serial: Option<&str>, host_port: u16) -> Result<(), AdbError> {
-    let mut cmd = Command::new("adb");
+    let mut cmd = adb_command();
     if let Some(s) = serial {
         cmd.args(["-s", s]);
     }

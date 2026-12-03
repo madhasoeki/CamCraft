@@ -1,4 +1,8 @@
-//! Native Fedora desktop GUI for CamCraft (ArtCraft Studio v2 Theme).
+//! Native desktop GUI for CamCraft (ArtCraft Studio v2 Theme).
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
 
 mod panels;
 mod session;
@@ -10,7 +14,7 @@ use anyhow::{Result, anyhow};
 use camcraft_core::client::StreamStats;
 use camcraft_core::discovery::{DiscoveredDevice, DiscoveryEvent};
 use camcraft_core::vcam::VcamBackendMode;
-use camcraft_core::vmic::{AudioLevelMetrics, DEFAULT_SOURCE_DESCRIPTION};
+use camcraft_core::vmic::{AudioLevelMetrics, AudioOutputDeviceInfo, DEFAULT_SOURCE_DESCRIPTION};
 use camcraft_protocol::{ActiveCameraState, CameraInfo, ControlCmd, ControlHello, DEFAULT_PORT};
 use eframe::egui;
 use session::{
@@ -104,16 +108,30 @@ pub(crate) struct CamCraftApp {
 
     // Connection settings
     pub(crate) usb_transport: UsbTransportMode,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) udev_rules_installed: bool,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) usb_permission_denied: bool,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) installing_udev_rules: bool,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) udev_install_feedback: Option<(bool, String)>,
     pub(crate) vcam_backend: VcamBackendMode,
     pub(crate) vcam_active_backend: Option<VcamBackendMode>,
     pub(crate) vcam_active_label: Option<String>,
     pub(crate) pipewire_unavailable: bool,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) enabling_v4l2: bool,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) v4l2_enable_feedback: Option<(bool, String)>,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) dshow_registered: bool,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) obs_vcam_installed: bool,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) registering_dshow: bool,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) dshow_register_feedback: Option<(bool, String)>,
     pub(crate) vcam_device: String,
     pub(crate) vcam_active: bool,
     pub(crate) vcam_standby: bool,
@@ -146,6 +164,9 @@ pub(crate) struct CamCraftApp {
     pub(crate) vmic_active: bool,
     pub(crate) vmic_name: String,
     pub(crate) vmic_error: Option<String>,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) audio_output_devices: Vec<AudioOutputDeviceInfo>,
+    pub(crate) selected_vmic_device: String,
     pub(crate) audio_level: AudioLevelMetrics,
     pub(crate) smoothed_level_norm: f32,
     pub(crate) peak_hold_norm: f32,
@@ -193,7 +214,15 @@ impl CamCraftApp {
             pipewire_unavailable: false,
             enabling_v4l2: false,
             v4l2_enable_feedback: None,
-            vcam_device: "/dev/video10".to_owned(),
+            dshow_registered: false,
+            obs_vcam_installed: false,
+            registering_dshow: false,
+            dshow_register_feedback: None,
+            vcam_device: if cfg!(target_os = "windows") {
+                "auto".to_owned()
+            } else {
+                "/dev/video10".to_owned()
+            },
             vcam_active: false,
             vcam_standby: false,
             auto_reconnect: true,
@@ -220,6 +249,8 @@ impl CamCraftApp {
             vmic_active: false,
             vmic_name: DEFAULT_SOURCE_DESCRIPTION.to_owned(),
             vmic_error: None,
+            audio_output_devices: Vec::new(),
+            selected_vmic_device: String::new(),
             audio_level: AudioLevelMetrics::silence(false),
             smoothed_level_norm: 0.0,
             peak_hold_norm: 0.0,
@@ -352,6 +383,25 @@ impl CamCraftApp {
                 } => {
                     self.pipewire_unavailable = !pipewire_available;
                     self.udev_rules_installed = udev_rules_installed;
+                }
+                GuiUpdate::WindowsProbe {
+                    dshow_registered,
+                    obs_vcam_installed,
+                    audio_devices,
+                } => {
+                    self.dshow_registered = dshow_registered;
+                    self.obs_vcam_installed = obs_vcam_installed;
+                    self.audio_output_devices = audio_devices;
+                }
+                GuiUpdate::WindowsVcamRegisterResult { ok, message } => {
+                    self.registering_dshow = false;
+                    if ok {
+                        self.dshow_registered = true;
+                    }
+                    self.dshow_register_feedback = Some((ok, message));
+                }
+                GuiUpdate::AudioDevicesUpdated(devices) => {
+                    self.audio_output_devices = devices;
                 }
                 GuiUpdate::V4l2EnableResult {
                     ok,
@@ -572,6 +622,8 @@ impl CamCraftApp {
             port: DEFAULT_PORT,
             vcam_backend: self.vcam_backend,
             vcam_device: self.vcam_device.clone(),
+            vmic_device: (!self.selected_vmic_device.trim().is_empty())
+                .then(|| self.selected_vmic_device.clone()),
             auto_reconnect: self.auto_reconnect,
         });
     }
@@ -582,10 +634,13 @@ impl CamCraftApp {
             endpoint,
             vcam_backend: self.vcam_backend,
             vcam_device: self.vcam_device.clone(),
+            vmic_device: (!self.selected_vmic_device.trim().is_empty())
+                .then(|| self.selected_vmic_device.clone()),
             auto_reconnect: self.auto_reconnect,
         });
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn enable_legacy_v4l2(&mut self) {
         if self.enabling_v4l2 {
             return;
@@ -595,6 +650,7 @@ impl CamCraftApp {
         self.session.send(GuiCommand::EnableLegacyV4l2);
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn install_usb_udev_rules(&mut self) {
         if self.installing_udev_rules {
             return;
@@ -604,10 +660,27 @@ impl CamCraftApp {
         self.session.send(GuiCommand::InstallUsbUdevRules);
     }
 
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) fn register_windows_vcam(&mut self) {
+        if self.registering_dshow {
+            return;
+        }
+        self.registering_dshow = true;
+        self.dshow_register_feedback = None;
+        self.session.send(GuiCommand::RegisterWindowsVcam);
+    }
+
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    pub(crate) fn refresh_audio_devices(&self) {
+        self.session.send(GuiCommand::RefreshAudioDevices);
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn should_show_legacy_v4l2_controls(&self) -> bool {
         should_show_legacy_v4l2_controls_for(self.vcam_backend, self.pipewire_unavailable)
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn should_show_grant_usb_access(&self) -> bool {
         should_show_grant_usb_access_for(
             self.usb_transport,
@@ -862,11 +935,20 @@ pub(crate) fn vcam_status_target_label_for<'a>(
         if matches!(vcam_active_backend, Some(VcamBackendMode::PipeWire)) {
             return "PipeWire";
         }
+        if matches!(vcam_active_backend, Some(VcamBackendMode::DirectShow)) {
+            return "CamCraft Virtual Camera";
+        }
+        if matches!(vcam_active_backend, Some(VcamBackendMode::ObsVirtualCam)) {
+            return "OBS Virtual Camera";
+        }
     }
 
     match vcam_backend {
+        VcamBackendMode::Auto if cfg!(target_os = "windows") => "CamCraft Virtual Camera",
         VcamBackendMode::Auto if !pipewire_unavailable => "PipeWire",
         VcamBackendMode::PipeWire => "PipeWire",
+        VcamBackendMode::DirectShow => "CamCraft Virtual Camera",
+        VcamBackendMode::ObsVirtualCam => "OBS Virtual Camera",
         _ => {
             let trimmed = vcam_device.trim();
             if trimmed.is_empty() || trimmed == "auto" {
@@ -1102,6 +1184,11 @@ mod tests {
             ),
             "/dev/video10"
         );
+        let expected_auto_label = if cfg!(target_os = "windows") {
+            "CamCraft Virtual Camera"
+        } else {
+            "PipeWire"
+        };
         assert_eq!(
             vcam_status_target_label_for(
                 false,
@@ -1111,7 +1198,29 @@ mod tests {
                 false,
                 "/dev/video10"
             ),
-            "PipeWire"
+            expected_auto_label
+        );
+        assert_eq!(
+            vcam_status_target_label_for(
+                false,
+                None,
+                None,
+                VcamBackendMode::DirectShow,
+                false,
+                "auto"
+            ),
+            "CamCraft Virtual Camera"
+        );
+        assert_eq!(
+            vcam_status_target_label_for(
+                false,
+                None,
+                None,
+                VcamBackendMode::ObsVirtualCam,
+                false,
+                "auto"
+            ),
+            "OBS Virtual Camera"
         );
         assert_eq!(
             vcam_status_target_label_for(

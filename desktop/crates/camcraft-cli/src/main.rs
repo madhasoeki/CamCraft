@@ -29,16 +29,23 @@ use camcraft_core::discovery::{DiscoveredDevice, DiscoveryEvent, MdnsScanner};
 use camcraft_core::updater::{self, InstallAction, UpdateCheckOutcome, UpdateConfig};
 use camcraft_core::usb_aoa::UsbAoaError;
 use camcraft_core::vcam::{VcamBackendMode, VirtualCameraSink, open_virtual_camera};
-use camcraft_core::vmic::{
-    AudioWorkerSender, VirtualMicSink, ensure_virtual_mic, spawn_audio_worker,
+#[cfg(target_os = "windows")]
+use camcraft_core::vcam::{
+    is_camcraft_dshow_registered, is_obs_vcam_installed, register_camcraft_dshow_via_uac,
+    unregister_camcraft_dshow_via_uac,
 };
+#[cfg(not(target_os = "windows"))]
+use camcraft_core::vmic::ensure_virtual_mic;
+use camcraft_core::vmic::{AudioWorkerSender, VirtualMicSink, spawn_audio_worker};
+#[cfg(target_os = "windows")]
+use camcraft_core::vmic::{ensure_virtual_mic_for_device, list_audio_output_devices};
 use camcraft_protocol::{ControlCmd, ControlHello};
 
 #[derive(Debug, Parser)]
 #[command(
     name = "camcraft-cli",
     version,
-    about = "CamCraft headless desktop receiver for Linux"
+    about = "CamCraft headless desktop receiver (Linux & Windows)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -64,18 +71,26 @@ enum Command {
         check: bool,
     },
 
-    /// Print compiled CamCraft protocol and core configuration.
+    /// Register the CamCraft DirectShow Virtual Camera COM DLL (Windows, prompts Admin UAC).
+    #[cfg(target_os = "windows")]
+    RegisterVcam,
+
+    /// Unregister the CamCraft DirectShow Virtual Camera COM DLL (Windows, prompts Admin UAC).
+    #[cfg(target_os = "windows")]
+    UnregisterVcam,
+
+    /// Print compiled CamCraft protocol and host virtual device status.
     Status,
 }
 
 /// Arguments for the `connect` subcommand.
 #[derive(Debug, Parser)]
 struct ConnectArgs {
-    /// Connect via USB (direct USB AOA Plug & Play by default, or ADB with --adb).
+    /// Connect via USB (USB AOA on Linux by default; ADB tunnel on Windows or with --adb).
     #[arg(long)]
     usb: bool,
 
-    /// Use legacy ADB port forwarding (`adb forward`) instead of direct USB AOA.
+    /// Force ADB port forwarding (`adb forward`).
     #[arg(long)]
     adb: bool,
 
@@ -91,23 +106,27 @@ struct ConnectArgs {
     #[arg(long)]
     serial: Option<String>,
 
-    /// Virtual camera backend (`auto`, `pipewire`, or `v4l2`).
+    /// Virtual camera backend (`auto`, `pipewire`, `v4l2`, `dshow`, or `obs`).
     #[arg(
         long = "vcam-backend",
-        value_name = "auto|pipewire|v4l2",
+        value_name = "auto|pipewire|v4l2|dshow|obs",
         default_value = "auto"
     )]
     vcam_backend: VcamBackendMode,
 
-    /// Target v4l2loopback device path when using V4L2 backend (e.g. /dev/video10 or 'auto').
-    #[arg(long, default_value = "/dev/video10")]
+    /// Target virtual camera device path/identifier (`auto` on Windows, `/dev/video10` on Linux).
+    #[arg(long, default_value = if cfg!(target_os = "windows") { "auto" } else { "/dev/video10" })]
     vcam: String,
 
-    /// Disable virtual camera output (PipeWire / V4L2).
+    /// Preferred Windows WASAPI audio playback output device name (e.g. VB-Audio Virtual Cable).
+    #[arg(long = "vmic-device", value_name = "DEVICE")]
+    vmic_device: Option<String>,
+
+    /// Disable virtual camera output.
     #[arg(long)]
     no_vcam: bool,
 
-    /// Disable virtual microphone output to PipeWire.
+    /// Disable virtual microphone output.
     #[arg(long)]
     no_vmic: bool,
 
@@ -149,13 +168,23 @@ async fn main() -> Result<()> {
         Command::Update { check } => {
             run_update(check).await?;
         }
-        Command::Status => {
-            info!(
-                version = env!("CARGO_PKG_VERSION"),
-                protocol_version = camcraft_protocol::PROTOCOL_VERSION,
-                default_port = camcraft_protocol::DEFAULT_PORT,
-                "CamCraft CLI receiver ready (Virtual Camera, Virtual Mic, Wi-Fi/USB Auto-Reconnect)"
+        #[cfg(target_os = "windows")]
+        Command::RegisterVcam => {
+            let dll_path = register_camcraft_dshow_via_uac()
+                .context("Failed to register CamCraft DirectShow Virtual Camera")?;
+            println!(
+                "Registered CamCraft DirectShow Virtual Camera COM DLL: {}",
+                dll_path.display()
             );
+        }
+        #[cfg(target_os = "windows")]
+        Command::UnregisterVcam => {
+            unregister_camcraft_dshow_via_uac()
+                .context("Failed to unregister CamCraft DirectShow Virtual Camera")?;
+            println!("Unregistered CamCraft DirectShow Virtual Camera COM DLL.");
+        }
+        Command::Status => {
+            run_status();
         }
     }
 
@@ -174,7 +203,7 @@ fn resolve_connect_transport(args: &ConnectArgs) -> ConnectTransport {
     let is_usb = args.usb || args.adb || !has_wifi_target;
 
     if is_usb {
-        if args.adb {
+        if args.adb || cfg!(target_os = "windows") {
             ConnectTransport::UsbAdb {
                 endpoint: format!("127.0.0.1:{}", args.port),
             }
@@ -287,25 +316,38 @@ async fn run_connect(args: ConnectArgs) -> Result<()> {
     )
     .context("Failed to spawn video decoder worker thread")?;
 
-    // Initialize PipeWire virtual microphone sink and worker (unless disabled)
+    // Initialize virtual microphone sink and worker (unless disabled)
     let audio_sink: Option<Box<dyn AudioOutputSink>> = if args.no_vmic {
         info!("Virtual microphone output disabled via --no-vmic");
         None
     } else {
-        match ensure_virtual_mic() {
+        #[cfg(target_os = "windows")]
+        let vmic_res = ensure_virtual_mic_for_device(args.vmic_device.as_deref(), 1);
+        #[cfg(not(target_os = "windows"))]
+        let vmic_res = {
+            if let Some(ref dev) = args.vmic_device {
+                warn!(
+                    device = %dev,
+                    "--vmic-device is only used on Windows; using PipeWire virtual mic on Linux"
+                );
+            }
+            ensure_virtual_mic()
+        };
+
+        match vmic_res {
             Ok(info) => {
                 info!(
                     sink = %info.sink_name,
                     source = %info.source_name,
                     description = %info.description,
-                    "Initialized PipeWire virtual microphone sink"
+                    "Initialized virtual microphone sink"
                 );
                 Some(Box::new(VirtualMicSink::from_info(&info)))
             }
             Err(e) => {
                 warn!(
                     error = %e,
-                    "PipeWire virtual microphone unavailable; continuing without virtual mic output"
+                    "Virtual microphone unavailable; continuing without virtual mic output"
                 );
                 None
             }
@@ -724,7 +766,12 @@ async fn run_update(check_only: bool) -> Result<()> {
 
     let install_outcome = tokio::task::spawn_blocking(move || {
         let mut last_pct: u32 = 0;
-        updater::download_and_install_update(&release, "camcraft-cli", |prog| {
+        let bin_name = if cfg!(target_os = "windows") {
+            "camcraft-cli.exe"
+        } else {
+            "camcraft-cli"
+        };
+        updater::download_and_install_update(&release, bin_name, |prog| {
             let total = prog.total_bytes.max(1);
             let pct = ((prog.downloaded_bytes.saturating_mul(100)) / total) as u32;
             if pct >= last_pct + 10 || pct == 100 {
@@ -833,6 +880,71 @@ fn print_stats(stats: &StreamStats) {
     );
 }
 
+fn run_status() {
+    info!(
+        version = env!("CARGO_PKG_VERSION"),
+        protocol_version = camcraft_protocol::PROTOCOL_VERSION,
+        default_port = camcraft_protocol::DEFAULT_PORT,
+        os = std::env::consts::OS,
+        "CamCraft CLI receiver ready"
+    );
+
+    #[cfg(target_os = "windows")]
+    {
+        println!("CamCraft v{} (Windows)", env!("CARGO_PKG_VERSION"));
+        println!(
+            "  Protocol Version : v{} (default port {})",
+            camcraft_protocol::PROTOCOL_VERSION,
+            camcraft_protocol::DEFAULT_PORT
+        );
+        let dshow_ok = is_camcraft_dshow_registered();
+        let obs_ok = is_obs_vcam_installed();
+        println!(
+            "  Virtual Camera   : CamCraft DirectShow = {} | OBS Virtual Camera = {}",
+            if dshow_ok {
+                "Registered"
+            } else {
+                "Not registered (run `camcraft-cli register-vcam`)"
+            },
+            if obs_ok { "Installed" } else { "Not found" }
+        );
+
+        match adb::list_devices() {
+            Ok(devices) => {
+                if devices.is_empty() {
+                    println!("  ADB Devices      : None connected");
+                } else {
+                    let list: Vec<String> = devices
+                        .iter()
+                        .map(|d| format!("{} ({:?})", d.serial, d.state))
+                        .collect();
+                    println!("  ADB Devices      : {}", list.join(", "));
+                }
+            }
+            Err(err) => {
+                println!("  ADB Devices      : Unavailable ({err})");
+            }
+        }
+
+        let audio_devices = list_audio_output_devices();
+        println!("  WASAPI Audio Out : {} device(s)", audio_devices.len());
+        for dev in audio_devices {
+            let mut tags = Vec::new();
+            if dev.is_virtual_cable {
+                tags.push("Virtual Cable");
+            }
+            if dev.is_default {
+                tags.push("Default");
+            }
+            if tags.is_empty() {
+                println!("    - {}", dev.name);
+            } else {
+                println!("    - {} [{}]", dev.name, tags.join(", "));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -844,17 +956,21 @@ mod tests {
             panic!("expected Connect command");
         };
         assert_eq!(args.vcam_backend, VcamBackendMode::Auto);
-        assert_eq!(resolve_connect_transport(&args), ConnectTransport::UsbAoa);
+        let expected_default = if cfg!(target_os = "windows") {
+            ConnectTransport::UsbAdb {
+                endpoint: format!("127.0.0.1:{}", camcraft_protocol::DEFAULT_PORT),
+            }
+        } else {
+            ConnectTransport::UsbAoa
+        };
+        assert_eq!(resolve_connect_transport(&args), expected_default);
 
         let cli_usb =
             Cli::try_parse_from(["camcraft-cli", "connect", "--usb"]).expect("parse --usb");
         let Command::Connect(args_usb) = cli_usb.command else {
             panic!("expected Connect command");
         };
-        assert_eq!(
-            resolve_connect_transport(&args_usb),
-            ConnectTransport::UsbAoa
-        );
+        assert_eq!(resolve_connect_transport(&args_usb), expected_default);
     }
 
     #[test]
@@ -936,6 +1052,31 @@ mod tests {
         assert!(
             Cli::try_parse_from(["camcraft-cli", "connect", "--vcam-backend", "invalid"]).is_err()
         );
+
+        let cli_win = Cli::try_parse_from([
+            "camcraft-cli",
+            "connect",
+            "--vcam-backend",
+            "dshow",
+            "--vmic-device",
+            "CABLE Input (VB-Audio Virtual Cable)",
+        ])
+        .expect("parse --vcam-backend dshow + --vmic-device");
+        let Command::Connect(args_win) = cli_win.command else {
+            panic!("expected Connect command");
+        };
+        assert_eq!(args_win.vcam_backend, VcamBackendMode::DirectShow);
+        assert_eq!(
+            args_win.vmic_device.as_deref(),
+            Some("CABLE Input (VB-Audio Virtual Cable)")
+        );
+
+        let cli_obs = Cli::try_parse_from(["camcraft-cli", "connect", "--vcam-backend", "obs"])
+            .expect("parse --vcam-backend obs");
+        let Command::Connect(args_obs) = cli_obs.command else {
+            panic!("expected Connect command");
+        };
+        assert_eq!(args_obs.vcam_backend, VcamBackendMode::ObsVirtualCam);
     }
 
     #[test]

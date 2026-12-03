@@ -1,0 +1,23 @@
+[env]
+# Prevent cc crates (e.g. openh264-sys2) from emitting dynamic `-lstdc++` on Windows GNU.
+CXXSTDLIB_x86_64_pc_windows_gnu = ""
+
+[target.x86_64-pc-windows-gnu]
+rustflags = [
+    "-C", "link-arg=-Wl,-Bstatic",
+    "-C", "link-arg=-Wl,--start-group",
+    "-C", "link-arg=-lstdc++",
+    "-C", "link-arg=-lwinpthread",
+    "-C", "link-arg=-lgcc",
+    "-C", "link-arg=-lgcc_eh",
+    "-C", "link-arg=-Wl,--end-group",
+    "-C", "link-arg=-Wl,-Bdynamic",
+    "-C", "link-arg=-lmingwex",
+    "-C", "link-arg=-lmingw32",
+    "-C", "link-arg=-lmsvcrt",
+    "-C", "link-arg=-lkernel32",
+]
+
+[target.x86_64-pc-windows-msvc]
+# Statically link the MSVC CRT so release .exe binaries require zero VC++ Redistributable.
+rustflags = ["-C", "target-feature=+crt-static"]

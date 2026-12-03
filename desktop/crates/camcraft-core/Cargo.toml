@@ -11,9 +11,7 @@ anyhow.workspace = true
 bytes.workspace = true
 camcraft-protocol = { path = "../camcraft-protocol" }
 crossbeam-channel.workspace = true
-ffmpeg-next.workspace = true
 flate2.workspace = true
-libc.workspace = true
 self-replace.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -24,4 +22,16 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 ureq.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ffmpeg-next.workspace = true
+libc.workspace = true
 v4l.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+camcraft-vcam-dshow = { path = "../camcraft-vcam-dshow" }
+cpal.workspace = true
+openh264.workspace = true
+opus1.workspace = true
+windows-sys.workspace = true
+zip.workspace = true

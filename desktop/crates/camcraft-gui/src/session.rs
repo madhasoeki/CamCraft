@@ -21,15 +21,24 @@ use camcraft_core::discovery::{DiscoveryEvent, MdnsScanner};
 use camcraft_core::updater::{
     self, InstallAction, InstallOutcome, ReleaseInfo, UpdateCheckOutcome, UpdateConfig,
 };
-use camcraft_core::usb_aoa::{self, UsbAoaError};
+#[cfg(target_os = "linux")]
+use camcraft_core::usb_aoa;
+use camcraft_core::usb_aoa::UsbAoaError;
+#[cfg(target_os = "linux")]
+use camcraft_core::vcam::{PipeWireCameraSink, enable_v4l2loopback_via_pkexec};
+use camcraft_core::vcam::{VcamBackendMode, VirtualCameraSink, open_virtual_camera};
+#[cfg(target_os = "windows")]
 use camcraft_core::vcam::{
-    PipeWireCameraSink, VcamBackendMode, VirtualCameraSink, enable_v4l2loopback_via_pkexec,
-    open_virtual_camera,
+    is_camcraft_dshow_registered, is_obs_vcam_installed, register_camcraft_dshow_via_uac,
 };
+#[cfg(not(target_os = "windows"))]
+use camcraft_core::vmic::ensure_virtual_mic;
 use camcraft_core::vmic::{
-    AudioLevelMetrics, AudioWorkerSender, DEFAULT_SOURCE_DESCRIPTION, VirtualMicSink,
-    ensure_virtual_mic, run_audio_worker_loop,
+    AudioLevelMetrics, AudioOutputDeviceInfo, AudioWorkerSender, DEFAULT_SOURCE_DESCRIPTION,
+    VirtualMicSink, run_audio_worker_loop,
 };
+#[cfg(target_os = "windows")]
+use camcraft_core::vmic::{ensure_virtual_mic_for_device, list_audio_output_devices};
 use camcraft_protocol::{ControlAck, ControlCmd, ControlHello, DEFAULT_PORT};
 use crossbeam_channel::{Receiver, Sender};
 use eframe::egui;
@@ -44,14 +53,17 @@ const CLIENT_TASK_ABORT_WAIT: Duration = Duration::from_millis(250);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UsbTransportMode {
     /// Direct Android Open Accessory (AOA v1) over Linux `usbdevfs` (no USB Debugging needed).
-    #[default]
+    #[cfg_attr(target_os = "linux", default)]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     DirectAoa,
-    /// Legacy Android Debug Bridge (`adb forward tcp:9876 tcp:9876`).
+    /// Android Debug Bridge (`adb forward tcp:9876 tcp:9876`).
+    #[cfg_attr(not(target_os = "linux"), default)]
     LegacyAdb,
 }
 
 impl UsbTransportMode {
     /// Short label for UI selectors.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -170,17 +182,21 @@ pub enum GuiCommand {
         port: u16,
         vcam_backend: VcamBackendMode,
         vcam_device: String,
+        vmic_device: Option<String>,
         auto_reconnect: bool,
     },
     ConnectWifi {
         endpoint: String,
         vcam_backend: VcamBackendMode,
         vcam_device: String,
+        vmic_device: Option<String>,
         auto_reconnect: bool,
     },
     RefreshWifiDiscovery,
     EnableLegacyV4l2,
     InstallUsbUdevRules,
+    RegisterWindowsVcam,
+    RefreshAudioDevices,
     Disconnect,
     SendControlCmd(ControlCmd),
     SetAudioState {
@@ -229,10 +245,22 @@ pub enum GuiUpdate {
         active: bool,
         error: Option<String>,
     },
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     EnvironmentProbe {
         pipewire_available: bool,
         udev_rules_installed: bool,
     },
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    WindowsProbe {
+        dshow_registered: bool,
+        obs_vcam_installed: bool,
+        audio_devices: Vec<AudioOutputDeviceInfo>,
+    },
+    WindowsVcamRegisterResult {
+        ok: bool,
+        message: String,
+    },
+    AudioDevicesUpdated(Vec<AudioOutputDeviceInfo>),
     V4l2EnableResult {
         ok: bool,
         device_path: Option<String>,
@@ -519,34 +547,65 @@ async fn run_session_supervisor(
         }
     };
 
-    // Probe PipeWire virtual camera availability & USB udev rules off the UI thread.
-    let update_tx_probe = update_tx.clone();
-    let ctx_probe = ctx.clone();
-    tokio::spawn(async move {
-        let (pw_available, udev_installed) = tokio::task::spawn_blocking(|| {
-            let mut pw = PipeWireCameraSink::new();
-            let pw_ok = match pw.open() {
-                Ok(()) => {
-                    let _ = pw.close();
-                    true
-                }
-                Err(_) => false,
-            };
-            let udev_ok = usb_aoa::is_udev_rule_installed();
-            (pw_ok, udev_ok)
-        })
-        .await
-        .unwrap_or((false, false));
+    // Probe host virtual camera / USB / audio capabilities off the UI thread.
+    #[cfg(target_os = "linux")]
+    {
+        let update_tx_probe = update_tx.clone();
+        let ctx_probe = ctx.clone();
+        tokio::spawn(async move {
+            let (pw_available, udev_installed) = tokio::task::spawn_blocking(|| {
+                let mut pw = PipeWireCameraSink::new();
+                let pw_ok = match pw.open() {
+                    Ok(()) => {
+                        let _ = pw.close();
+                        true
+                    }
+                    Err(_) => false,
+                };
+                let udev_ok = usb_aoa::is_udev_rule_installed();
+                (pw_ok, udev_ok)
+            })
+            .await
+            .unwrap_or((false, false));
 
-        emit(
-            &update_tx_probe,
-            &ctx_probe,
-            GuiUpdate::EnvironmentProbe {
-                pipewire_available: pw_available,
-                udev_rules_installed: udev_installed,
-            },
-        );
-    });
+            emit(
+                &update_tx_probe,
+                &ctx_probe,
+                GuiUpdate::EnvironmentProbe {
+                    pipewire_available: pw_available,
+                    udev_rules_installed: udev_installed,
+                },
+            );
+        });
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let update_tx_probe = update_tx.clone();
+        let ctx_probe = ctx.clone();
+        tokio::spawn(async move {
+            let (dshow_registered, obs_vcam_installed, audio_devices) =
+                tokio::task::spawn_blocking(|| {
+                    (
+                        is_camcraft_dshow_registered(),
+                        is_obs_vcam_installed(),
+                        list_audio_output_devices(),
+                    )
+                })
+                .await
+                .unwrap_or((false, false, Vec::new()));
+
+            emit(
+                &update_tx_probe,
+                &ctx_probe,
+                GuiUpdate::WindowsProbe {
+                    dshow_registered,
+                    obs_vcam_installed,
+                    audio_devices,
+                },
+            );
+        });
+    }
 
     // Delay silent startup update check slightly so UI paints and mDNS starts first.
     let update_tx_startup = update_tx.clone();
@@ -568,6 +627,7 @@ async fn run_session_supervisor(
                         port,
                         vcam_backend,
                         vcam_device,
+                        vmic_device,
                         auto_reconnect,
                     } => {
                         if let Some(conn) = active.take() {
@@ -603,6 +663,7 @@ async fn run_session_supervisor(
                                     port,
                                     vcam_backend,
                                     vcam_device,
+                                    vmic_device,
                                     auto_reconnect,
                                     &channels,
                                 )
@@ -628,6 +689,7 @@ async fn run_session_supervisor(
                                             port,
                                             vcam_backend,
                                             vcam_device,
+                                            vmic_device,
                                             auto_reconnect,
                                             &channels,
                                         )
@@ -647,6 +709,7 @@ async fn run_session_supervisor(
                         endpoint,
                         vcam_backend,
                         vcam_device,
+                        vmic_device,
                         auto_reconnect,
                     } => {
                         if let Some(conn) = active.take() {
@@ -678,6 +741,7 @@ async fn run_session_supervisor(
                             DEFAULT_PORT,
                             vcam_backend,
                             vcam_device,
+                            vmic_device,
                             auto_reconnect,
                             &channels,
                         )
@@ -692,19 +756,31 @@ async fn run_session_supervisor(
                         let update_tx_c = update_tx.clone();
                         let ctx_c = ctx.clone();
                         tokio::spawn(async move {
-                            let res = tokio::task::spawn_blocking(enable_v4l2loopback_via_pkexec).await;
-                            let (ok, device_path, message) = match res {
-                                Ok(Ok(path)) => {
-                                    let path_str = path.display().to_string();
-                                    (
-                                        true,
-                                        Some(path_str.clone()),
-                                        format!("Legacy V4L2 virtual camera enabled ({path_str} ready)."),
-                                    )
+                            #[cfg(target_os = "linux")]
+                            let (ok, device_path, message) = {
+                                let res = tokio::task::spawn_blocking(enable_v4l2loopback_via_pkexec)
+                                    .await;
+                                match res {
+                                    Ok(Ok(path)) => {
+                                        let path_str = path.display().to_string();
+                                        (
+                                            true,
+                                            Some(path_str.clone()),
+                                            format!(
+                                                "Legacy V4L2 virtual camera enabled ({path_str} ready)."
+                                            ),
+                                        )
+                                    }
+                                    Ok(Err(e)) => (false, None, e.to_string()),
+                                    Err(e) => (false, None, format!("Polkit V4L2 task failed: {e}")),
                                 }
-                                Ok(Err(e)) => (false, None, e.to_string()),
-                                Err(e) => (false, None, format!("Polkit V4L2 task failed: {e}")),
                             };
+                            #[cfg(not(target_os = "linux"))]
+                            let (ok, device_path, message) = (
+                                false,
+                                None,
+                                "Legacy V4L2 loopback is only supported on Linux.".to_owned(),
+                            );
                             emit(
                                 &update_tx_c,
                                 &ctx_c,
@@ -720,26 +796,35 @@ async fn run_session_supervisor(
                         let update_tx_c = update_tx.clone();
                         let ctx_c = ctx.clone();
                         tokio::spawn(async move {
-                            let res = tokio::task::spawn_blocking(|| {
-                                let install_res = usb_aoa::install_udev_rules_via_pkexec();
-                                let installed = usb_aoa::is_udev_rule_installed();
-                                (install_res, installed)
-                            })
-                            .await;
-                            let (ok, udev_rules_installed, message) = match res {
-                                Ok((Ok(()), installed)) => (
-                                    true,
-                                    installed,
-                                    "USB access rules installed. Plug & Play USB is ready."
-                                        .to_owned(),
-                                ),
-                                Ok((Err(e), installed)) => (false, installed, e.to_string()),
-                                Err(e) => (
-                                    false,
-                                    false,
-                                    format!("USB udev rules install task failed: {e}"),
-                                ),
+                            #[cfg(target_os = "linux")]
+                            let (ok, udev_rules_installed, message) = {
+                                let res = tokio::task::spawn_blocking(|| {
+                                    let install_res = usb_aoa::install_udev_rules_via_pkexec();
+                                    let installed = usb_aoa::is_udev_rule_installed();
+                                    (install_res, installed)
+                                })
+                                .await;
+                                match res {
+                                    Ok((Ok(()), installed)) => (
+                                        true,
+                                        installed,
+                                        "USB access rules installed. Plug & Play USB is ready."
+                                            .to_owned(),
+                                    ),
+                                    Ok((Err(e), installed)) => (false, installed, e.to_string()),
+                                    Err(e) => (
+                                        false,
+                                        false,
+                                        format!("USB udev rules install task failed: {e}"),
+                                    ),
+                                }
                             };
+                            #[cfg(not(target_os = "linux"))]
+                            let (ok, udev_rules_installed, message) = (
+                                false,
+                                true,
+                                "USB udev rules are only required on Linux.".to_owned(),
+                            );
                             emit(
                                 &update_tx_c,
                                 &ctx_c,
@@ -749,6 +834,102 @@ async fn run_session_supervisor(
                                     message,
                                 },
                             );
+                        });
+                    }
+                    GuiCommand::RegisterWindowsVcam => {
+                        let update_tx_c = update_tx.clone();
+                        let ctx_c = ctx.clone();
+                        tokio::spawn(async move {
+                            #[cfg(target_os = "windows")]
+                            {
+                                let res = tokio::task::spawn_blocking(|| {
+                                    let reg_res = register_camcraft_dshow_via_uac();
+                                    let dshow_registered = is_camcraft_dshow_registered();
+                                    let obs_vcam_installed = is_obs_vcam_installed();
+                                    let audio_devices = list_audio_output_devices();
+                                    (reg_res, dshow_registered, obs_vcam_installed, audio_devices)
+                                })
+                                .await;
+                                match res {
+                                    Ok((Ok(dll_path), dshow_registered, obs_vcam_installed, audio_devices)) => {
+                                        emit(
+                                            &update_tx_c,
+                                            &ctx_c,
+                                            GuiUpdate::WindowsProbe {
+                                                dshow_registered,
+                                                obs_vcam_installed,
+                                                audio_devices,
+                                            },
+                                        );
+                                        emit(
+                                            &update_tx_c,
+                                            &ctx_c,
+                                            GuiUpdate::WindowsVcamRegisterResult {
+                                                ok: dshow_registered,
+                                                message: format!(
+                                                    "Registered CamCraft DirectShow Virtual Camera ({}).",
+                                                    dll_path.display()
+                                                ),
+                                            },
+                                        );
+                                    }
+                                    Ok((Err(e), dshow_registered, obs_vcam_installed, audio_devices)) => {
+                                        emit(
+                                            &update_tx_c,
+                                            &ctx_c,
+                                            GuiUpdate::WindowsProbe {
+                                                dshow_registered,
+                                                obs_vcam_installed,
+                                                audio_devices,
+                                            },
+                                        );
+                                        emit(
+                                            &update_tx_c,
+                                            &ctx_c,
+                                            GuiUpdate::WindowsVcamRegisterResult {
+                                                ok: false,
+                                                message: e.to_string(),
+                                            },
+                                        );
+                                    }
+                                    Err(e) => {
+                                        emit(
+                                            &update_tx_c,
+                                            &ctx_c,
+                                            GuiUpdate::WindowsVcamRegisterResult {
+                                                ok: false,
+                                                message: format!("DirectShow registration task failed: {e}"),
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            #[cfg(not(target_os = "windows"))]
+                            {
+                                emit(
+                                    &update_tx_c,
+                                    &ctx_c,
+                                    GuiUpdate::WindowsVcamRegisterResult {
+                                        ok: false,
+                                        message: "DirectShow registration is only supported on Windows."
+                                            .to_owned(),
+                                    },
+                                );
+                            }
+                        });
+                    }
+                    GuiCommand::RefreshAudioDevices => {
+                        let update_tx_c = update_tx.clone();
+                        let ctx_c = ctx.clone();
+                        tokio::spawn(async move {
+                            #[cfg(target_os = "windows")]
+                            let devices =
+                                tokio::task::spawn_blocking(list_audio_output_devices)
+                                    .await
+                                    .unwrap_or_default();
+                            #[cfg(not(target_os = "windows"))]
+                            let devices: Vec<AudioOutputDeviceInfo> = Vec::new();
+                            emit(&update_tx_c, &ctx_c, GuiUpdate::AudioDevicesUpdated(devices));
                         });
                     }
                     GuiCommand::Disconnect => {
@@ -943,7 +1124,16 @@ struct SessionChannels<'a> {
 
 fn vcam_backend_fallback_label(mode: VcamBackendMode, vcam_device: &str) -> String {
     match mode {
-        VcamBackendMode::Auto | VcamBackendMode::PipeWire => "PipeWire".to_owned(),
+        VcamBackendMode::Auto => {
+            if cfg!(target_os = "windows") {
+                "CamCraft Virtual Camera".to_owned()
+            } else {
+                "PipeWire".to_owned()
+            }
+        }
+        VcamBackendMode::PipeWire => "PipeWire".to_owned(),
+        VcamBackendMode::DirectShow => "CamCraft Virtual Camera".to_owned(),
+        VcamBackendMode::ObsVirtualCam => "OBS Virtual Camera".to_owned(),
         VcamBackendMode::V4l2 => {
             let trimmed = vcam_device.trim();
             if trimmed.is_empty() || trimmed == "auto" {
@@ -998,12 +1188,14 @@ struct PreparedVcam {
     pipewire_unavailable: Option<bool>,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn start_connection(
     mode: ConnectionMode,
     endpoint: String,
     port: u16,
     vcam_backend: VcamBackendMode,
     vcam_device: String,
+    vmic_device: Option<String>,
     auto_reconnect: bool,
     channels: &SessionChannels<'_>,
 ) -> Option<ActiveConnection> {
@@ -1033,6 +1225,9 @@ async fn start_connection(
             }
             let (label, v4l2_path) = match opened.backend {
                 VcamBackendMode::PipeWire | VcamBackendMode::Auto => ("PipeWire".to_owned(), None),
+                VcamBackendMode::DirectShow | VcamBackendMode::ObsVirtualCam => {
+                    (opened.display_name.clone(), None)
+                }
                 VcamBackendMode::V4l2 => (
                     opened.display_name.clone(),
                     Some(opened.display_name.clone()),
@@ -1175,7 +1370,15 @@ async fn start_connection(
     let audio_thread = match std::thread::Builder::new()
         .name("camcraft-vmic".to_owned())
         .spawn(move || {
-            let sink: Option<Box<dyn AudioOutputSink>> = match ensure_virtual_mic() {
+            #[cfg(target_os = "windows")]
+            let vmic_res = ensure_virtual_mic_for_device(vmic_device.as_deref(), 1);
+            #[cfg(not(target_os = "windows"))]
+            let vmic_res = {
+                let _ = &vmic_device;
+                ensure_virtual_mic()
+            };
+
+            let sink: Option<Box<dyn AudioOutputSink>> = match vmic_res {
                 Ok(info) => {
                     emit(
                         &update_tx_vmic,
@@ -1661,7 +1864,12 @@ async fn run_update_install(
         let mut last_pct: u32 = 0;
         let mut last_emit = Instant::now();
         let mut installing_sent = false;
-        updater::download_and_install_update(&release_for_task, "camcraft-gui", |prog| {
+        let gui_bin_name = if cfg!(target_os = "windows") {
+            "camcraft-gui.exe"
+        } else {
+            "camcraft-gui"
+        };
+        updater::download_and_install_update(&release_for_task, gui_bin_name, |prog| {
             let total = prog.total_bytes.max(1);
             let frac = (prog.downloaded_bytes as f32 / total as f32).clamp(0.0, 1.0);
             let pct = (frac * 100.0) as u32;
@@ -1820,7 +2028,12 @@ mod tests {
 
     #[test]
     fn usb_transport_and_connection_mode_defaults_and_labels() {
-        assert_eq!(UsbTransportMode::default(), UsbTransportMode::DirectAoa);
+        let expected_default = if cfg!(target_os = "linux") {
+            UsbTransportMode::DirectAoa
+        } else {
+            UsbTransportMode::LegacyAdb
+        };
+        assert_eq!(UsbTransportMode::default(), expected_default);
         assert_eq!(
             UsbTransportMode::DirectAoa.label(),
             "Direct USB (No Debugging)"

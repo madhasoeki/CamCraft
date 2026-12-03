@@ -1,0 +1,14 @@
+[package]
+name = "camcraft-setup"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Self-extracting Windows Setup & Uninstall wizard for CamCraft"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+anyhow.workspace = true
+camcraft-core = { path = "../camcraft-core" }
+eframe.workspace = true
+windows-sys.workspace = true
+zip.workspace = true

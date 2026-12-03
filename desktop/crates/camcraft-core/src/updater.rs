@@ -46,7 +46,7 @@ pub enum UpdateError {
     #[error("failed to parse GitHub release metadata: {0}")]
     InvalidJson(String),
 
-    #[error("no compatible Linux desktop archive found in release {version}")]
+    #[error("no compatible desktop archive found in release {version}")]
     NoMatchingAsset { version: String },
 
     #[error("download size {size} bytes exceeds safety limit of {limit} bytes")]
@@ -228,6 +228,7 @@ pub enum InstallKind {
     AppImage(PathBuf),
     RpmPackage,
     DebPackage,
+    WindowsInstaller,
     PortableArchive,
 }
 
@@ -378,13 +379,34 @@ fn is_deb_os_release(content: &str) -> bool {
     )
 }
 
-/// Detects the current installation method using `$APPIMAGE`, `current_exe()`, and `/etc/os-release`.
+/// Detects the current installation method using platform packaging cues and `current_exe()`.
 #[must_use]
 pub fn detect_install_kind() -> InstallKind {
-    let appimage_env = std::env::var_os("APPIMAGE").map(PathBuf::from);
     let exe_path = std::env::current_exe().unwrap_or_default();
-    let os_release = fs::read_to_string("/etc/os-release").unwrap_or_default();
-    detect_install_kind_from(appimage_env.as_deref(), &exe_path, &os_release)
+    #[cfg(target_os = "windows")]
+    {
+        let has_uninstaller = exe_path.parent().is_some_and(|dir| {
+            dir.join("uninstall.exe").exists() || dir.join("unins000.exe").exists()
+        });
+        detect_windows_install_kind_from(&exe_path, has_uninstaller)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let appimage_env = std::env::var_os("APPIMAGE").map(PathBuf::from);
+        let os_release = fs::read_to_string("/etc/os-release").unwrap_or_default();
+        detect_install_kind_from(appimage_env.as_deref(), &exe_path, &os_release)
+    }
+}
+
+/// Pure, testable Windows installation-kind detector given explicit executable path & uninstaller flag.
+#[must_use]
+pub fn detect_windows_install_kind_from(exe_path: &Path, has_uninstaller: bool) -> InstallKind {
+    let lower = exe_path.to_string_lossy().to_ascii_lowercase();
+    if has_uninstaller || lower.contains("\\program files") || lower.contains("/program files") {
+        InstallKind::WindowsInstaller
+    } else {
+        InstallKind::PortableArchive
+    }
 }
 
 /// Pure, testable installation-kind detector given explicit environment inputs.
@@ -411,6 +433,57 @@ pub fn detect_install_kind_from(
     }
 
     InstallKind::PortableArchive
+}
+
+/// Returns ordered candidate archive filenames for the given Windows architecture.
+#[must_use]
+pub fn preferred_windows_asset_names(arch: &str) -> Vec<String> {
+    vec![format!("camcraft-desktop-windows-{arch}.zip")]
+}
+
+/// Selects the matching Windows `.zip` GitHub Release asset name for `arch`.
+#[must_use]
+pub fn select_windows_asset<'a, S: AsRef<str>>(
+    asset_names: &'a [S],
+    arch: &str,
+) -> Option<&'a str> {
+    let candidates = preferred_windows_asset_names(arch);
+    candidates.iter().find_map(|cand| {
+        asset_names
+            .iter()
+            .find(|name| name.as_ref() == cand)
+            .map(AsRef::as_ref)
+    })
+}
+
+/// Selects the best Windows GitHub Release asset for `install_kind` (`Setup .exe` vs portable `.zip`).
+#[must_use]
+pub fn select_windows_asset_for_install_kind<'a, S: AsRef<str>>(
+    asset_names: &'a [S],
+    install_kind: &InstallKind,
+    arch: &str,
+) -> Option<&'a str> {
+    if matches!(install_kind, InstallKind::WindowsInstaller) {
+        let arch_suffix = format!("-{arch}.exe");
+        if let Some(setup_asset) = asset_names
+            .iter()
+            .map(AsRef::as_ref)
+            .find(|name| {
+                name.starts_with("CamCraft-Setup-")
+                    && !arch.is_empty()
+                    && name.ends_with(&arch_suffix)
+            })
+            .or_else(|| {
+                asset_names
+                    .iter()
+                    .map(AsRef::as_ref)
+                    .find(|name| name.starts_with("CamCraft-Setup-") && name.ends_with(".exe"))
+            })
+        {
+            return Some(setup_asset);
+        }
+    }
+    select_windows_asset(asset_names, arch)
 }
 
 /// Returns ordered candidate archive filenames for the given Linux variant and architecture.
@@ -483,7 +556,7 @@ pub fn select_asset_for_install_kind<'a, S: AsRef<str>>(
                 return Some(matched);
             }
         }
-        InstallKind::PortableArchive => {}
+        InstallKind::PortableArchive | InstallKind::WindowsInstaller => {}
     }
 
     let candidates = preferred_desktop_asset_names(is_fedora, arch);
@@ -504,13 +577,28 @@ fn build_http_agent() -> ureq::Agent {
 
 /// Queries GitHub Releases (`releases/latest`) and compares versions using SemVer.
 pub fn check_for_update(config: &UpdateConfig) -> Result<UpdateCheckOutcome, UpdateError> {
-    check_for_update_with_kind(config, &detect_install_kind(), is_fedora_like_os())
+    check_for_update_for_os(
+        config,
+        &detect_install_kind(),
+        is_fedora_like_os(),
+        std::env::consts::OS,
+    )
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn check_for_update_with_kind(
     config: &UpdateConfig,
     install_kind: &InstallKind,
     is_fedora: bool,
+) -> Result<UpdateCheckOutcome, UpdateError> {
+    check_for_update_for_os(config, install_kind, is_fedora, "linux")
+}
+
+fn check_for_update_for_os(
+    config: &UpdateConfig,
+    install_kind: &InstallKind,
+    is_fedora: bool,
+    target_os: &str,
 ) -> Result<UpdateCheckOutcome, UpdateError> {
     let current_sv = SemVer::parse(&config.current_version)?;
     let base = config.api_base_url.trim_end_matches('/');
@@ -565,12 +653,16 @@ fn check_for_update_with_kind(
     }
 
     let asset_names: Vec<&str> = release.assets.iter().map(|a| a.name.as_str()).collect();
-    let selected_name = select_asset_for_install_kind(
-        &asset_names,
-        install_kind,
-        is_fedora,
-        std::env::consts::ARCH,
-    )
+    let selected_name = if target_os == "windows" {
+        select_windows_asset_for_install_kind(&asset_names, install_kind, std::env::consts::ARCH)
+    } else {
+        select_asset_for_install_kind(
+            &asset_names,
+            install_kind,
+            is_fedora,
+            std::env::consts::ARCH,
+        )
+    }
     .ok_or_else(|| UpdateError::NoMatchingAsset {
         version: release.tag_name.clone(),
     })?;
@@ -903,7 +995,99 @@ where
         );
     }
 
+    if release.asset_name.ends_with(".exe") {
+        return install_windows_installer_update(
+            release,
+            cache_dir_override,
+            open_with_xdg,
+            &mut on_progress,
+        );
+    }
+
     install_portable_archive_update(release, primary_binary_name, &mut on_progress)
+}
+
+fn windows_update_cache_dir_from(local_app_data: Option<&OsStr>) -> PathBuf {
+    if let Some(dir) = local_app_data
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir).join("CamCraft").join("updates");
+    }
+    std::env::temp_dir().join("camcraft-updates")
+}
+
+fn install_windows_installer_update<F>(
+    release: &ReleaseInfo,
+    cache_dir_override: Option<&Path>,
+    launch_installer: bool,
+    on_progress: &mut F,
+) -> Result<InstallOutcome, UpdateError>
+where
+    F: FnMut(DownloadProgress),
+{
+    let cache_dir = match cache_dir_override {
+        Some(dir) => dir.to_path_buf(),
+        None => windows_update_cache_dir_from(std::env::var_os("LOCALAPPDATA").as_deref()),
+    };
+    fs::create_dir_all(&cache_dir)?;
+
+    let safe_name = sanitize_asset_filename(&release.asset_name);
+    let staging = StagingDirGuard::create_in(&cache_dir)?;
+    let staged_exe = staging.path.join(&safe_name);
+    download_and_verify_to_file(release, &staged_exe, &cache_dir, on_progress)?;
+
+    let installer_path = cache_dir.join(&safe_name);
+    fs::rename(&staged_exe, &installer_path)?;
+
+    #[cfg(target_os = "windows")]
+    if launch_installer {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let verb: Vec<u16> = "open\0".encode_utf16().collect();
+        let file: Vec<u16> = installer_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        // SAFETY: `verb` and `file` are null-terminated UTF-16 strings kept alive across the synchronous Win32 `ShellExecuteW` call.
+        let rc = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        } as isize;
+        if rc <= 32 {
+            warn!(
+                rc,
+                path = %installer_path.display(),
+                "Failed to auto-launch Windows installer via ShellExecuteW; manual path provided"
+            );
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = launch_installer;
+
+    let install_command = format!("\"{}\"", installer_path.display());
+    info!(
+        version = %release.version,
+        installer = %installer_path.display(),
+        "Downloaded verified Windows Setup installer"
+    );
+    Ok(InstallOutcome {
+        version: release.version.clone(),
+        binary_path: installer_path.clone(),
+        sibling_updated: false,
+        action: InstallAction::DownloadedPackage {
+            package_path: installer_path,
+            install_command,
+        },
+    })
 }
 
 fn install_appimage_update<F>(
@@ -1025,6 +1209,21 @@ fn shell_quote_path(path: &Path) -> String {
     }
 }
 
+fn normalize_binary_name(name: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        if name.ends_with(".exe") {
+            name.to_owned()
+        } else {
+            format!("{name}.exe")
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        name.to_owned()
+    }
+}
+
 fn install_portable_archive_update<F>(
     release: &ReleaseInfo,
     primary_binary_name: &str,
@@ -1047,37 +1246,69 @@ where
         .join(sanitize_asset_filename(&release.asset_name));
     download_and_verify_to_file(release, &archive_path, exe_dir, on_progress)?;
 
-    extract_binaries_from_tar_gz(&archive_path, &staging.path)?;
+    if release.asset_name.ends_with(".zip") {
+        #[cfg(target_os = "windows")]
+        {
+            extract_binaries_from_zip(&archive_path, &staging.path)?;
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            return Err(UpdateError::Io(std::io::Error::new(
+                ErrorKind::InvalidData,
+                "zip archives are only supported for Windows portable updates",
+            )));
+        }
+    } else {
+        extract_binaries_from_tar_gz(&archive_path, &staging.path)?;
+    }
 
-    let staged_primary = staging.path.join(primary_binary_name);
+    let primary_name = normalize_binary_name(primary_binary_name);
+    let staged_primary = staging.path.join(&primary_name);
     if !staged_primary.exists() {
         return Err(UpdateError::MissingBinaryInArchive {
-            binary: primary_binary_name.to_owned(),
+            binary: primary_name,
         });
     }
 
     self_replace::self_replace(&staged_primary)
         .map_err(|e| UpdateError::SelfReplace(e.to_string()))?;
 
-    let sibling_name = match primary_binary_name {
-        "camcraft-gui" => Some("camcraft-cli"),
-        "camcraft-cli" => Some("camcraft-gui"),
+    let sibling_base = primary_name.strip_suffix(".exe").unwrap_or(&primary_name);
+    let sibling_name = match sibling_base {
+        "camcraft-gui" => Some(normalize_binary_name("camcraft-cli")),
+        "camcraft-cli" => Some(normalize_binary_name("camcraft-gui")),
         _ => None,
     };
 
     let mut sibling_updated = false;
     if let Some(sib) = sibling_name {
-        let staged_sib = staging.path.join(sib);
-        let target_sib = exe_dir.join(sib);
+        let staged_sib = staging.path.join(&sib);
+        let target_sib = exe_dir.join(&sib);
         if staged_sib.exists() && target_sib.exists() {
             match fs::rename(&staged_sib, &target_sib) {
                 Ok(()) => {
                     sibling_updated = true;
                 }
                 Err(err) => {
-                    warn!(error = %err, sibling = sib, "Failed to update sibling binary");
+                    warn!(error = %err, sibling = %sib, "Failed to update sibling binary");
                 }
             }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let dll_name = "camcraft_vcam_dshow.dll";
+        let staged_dll = staging.path.join(dll_name);
+        let target_dll = exe_dir.join(dll_name);
+        if staged_dll.exists()
+            && let Err(err) = fs::rename(&staged_dll, &target_dll)
+        {
+            warn!(
+                error = %err,
+                dll = dll_name,
+                "Failed to update DirectShow Virtual Camera DLL (it may be loaded by an active camera app)"
+            );
         }
     }
 
@@ -1088,6 +1319,64 @@ where
         sibling_updated,
         action: InstallAction::ReplacedInPlace,
     })
+}
+
+fn copy_reader_with_limit<R: Read>(
+    reader: &mut R,
+    dest: &Path,
+    total_extracted: &mut u64,
+) -> Result<(), UpdateError> {
+    let mut out = File::create(dest)?;
+    let mut buf = [0_u8; DOWNLOAD_CHUNK_BYTES];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        *total_extracted = total_extracted.saturating_add(n as u64);
+        if *total_extracted > MAX_DOWNLOAD_BYTES {
+            return Err(UpdateError::PayloadTooLarge {
+                size: *total_extracted,
+                limit: MAX_DOWNLOAD_BYTES,
+            });
+        }
+        out.write_all(&buf[..n])?;
+    }
+    out.flush()?;
+    set_executable_permissions(dest)?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn extract_binaries_from_zip(archive_path: &Path, staging_dir: &Path) -> Result<(), UpdateError> {
+    let file = File::open(archive_path)?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| UpdateError::Io(std::io::Error::new(ErrorKind::InvalidData, e)))?;
+
+    let mut total_extracted: u64 = 0;
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|e| UpdateError::Io(std::io::Error::new(ErrorKind::InvalidData, e)))?;
+        if !entry.is_file() {
+            continue;
+        }
+        let Some(file_name) = entry
+            .enclosed_name()
+            .and_then(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_owned))
+        else {
+            continue;
+        };
+        if !matches!(
+            file_name.as_str(),
+            "camcraft-gui.exe" | "camcraft-cli.exe" | "camcraft_vcam_dshow.dll"
+        ) {
+            continue;
+        }
+        let dest = staging_dir.join(&file_name);
+        copy_reader_with_limit(&mut entry, &dest, &mut total_extracted)?;
+    }
+    Ok(())
 }
 
 fn extract_binaries_from_tar_gz(
@@ -1119,24 +1408,7 @@ fn extract_binaries_from_tar_gz(
         }
 
         let dest = staging_dir.join(&name);
-        let mut out = File::create(&dest)?;
-        let mut buf = [0_u8; DOWNLOAD_CHUNK_BYTES];
-        loop {
-            let n = entry.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            total_extracted = total_extracted.saturating_add(n as u64);
-            if total_extracted > MAX_DOWNLOAD_BYTES {
-                return Err(UpdateError::PayloadTooLarge {
-                    size: total_extracted,
-                    limit: MAX_DOWNLOAD_BYTES,
-                });
-            }
-            out.write_all(&buf[..n])?;
-        }
-        out.flush()?;
-        set_executable_permissions(&dest)?;
+        copy_reader_with_limit(&mut entry, &dest, &mut total_extracted)?;
     }
 
     Ok(())
@@ -1469,6 +1741,11 @@ mod tests {
                     "size": 123400
                 },
                 {
+                    "name": "camcraft-desktop-windows-x86_64.zip",
+                    "browser_download_url": "https://example.invalid/windows.zip",
+                    "size": 124000
+                },
+                {
                     "name": "SHA256SUMS.txt",
                     "browser_download_url": "https://example.invalid/SHA256SUMS.txt",
                     "size": 256
@@ -1492,11 +1769,58 @@ mod tests {
                     info.checksums_url.as_deref(),
                     Some("https://example.invalid/SHA256SUMS.txt")
                 );
-                if is_fedora_like_os() {
+                if cfg!(target_os = "windows") {
+                    assert_eq!(info.asset_name, "camcraft-desktop-windows-x86_64.zip");
+                } else if is_fedora_like_os() {
                     assert_eq!(info.asset_name, "camcraft-desktop-fedora-x86_64.tar.gz");
                 } else {
                     assert_eq!(info.asset_name, "camcraft-desktop-linux-x86_64.tar.gz");
                 }
+            }
+            UpdateCheckOutcome::UpToDate { .. } => panic!("expected UpdateAvailable"),
+        }
+    }
+
+    #[test]
+    fn windows_asset_selection_and_check_for_os_select_zip() {
+        assert_eq!(
+            preferred_windows_asset_names("x86_64"),
+            vec!["camcraft-desktop-windows-x86_64.zip"]
+        );
+        let assets = [
+            "camcraft-desktop-fedora-x86_64.tar.gz",
+            "camcraft-desktop-windows-x86_64.zip",
+        ];
+        assert_eq!(
+            select_windows_asset(&assets, "x86_64"),
+            Some("camcraft-desktop-windows-x86_64.zip")
+        );
+
+        let payload = r#"{
+            "tag_name": "v0.2.0",
+            "body": "Windows release.",
+            "html_url": "https://github.com/test/repo/releases/tag/v0.2.0",
+            "draft": false,
+            "assets": [
+                {
+                    "name": "camcraft-desktop-windows-x86_64.zip",
+                    "browser_download_url": "https://example.invalid/windows.zip",
+                    "size": 124000
+                }
+            ]
+        }"#
+        .to_owned();
+        let base_url = spawn_single_http_server("200 OK", payload);
+        let cfg = UpdateConfig {
+            repo: "test/repo".into(),
+            current_version: "0.0.1".into(),
+            api_base_url: base_url,
+        };
+        let outcome =
+            check_for_update_for_os(&cfg, &InstallKind::PortableArchive, false, "windows").unwrap();
+        match outcome {
+            UpdateCheckOutcome::UpdateAvailable(info) => {
+                assert_eq!(info.asset_name, "camcraft-desktop-windows-x86_64.zip");
             }
             UpdateCheckOutcome::UpToDate { .. } => panic!("expected UpdateAvailable"),
         }
@@ -1740,7 +2064,10 @@ mod tests {
             rpm_outcome.action,
             InstallAction::DownloadedPackage {
                 package_path: expected_rpm_path.clone(),
-                install_command: format!("sudo dnf install -y {}", expected_rpm_path.display()),
+                install_command: format!(
+                    "sudo dnf install -y {}",
+                    shell_quote_path(&expected_rpm_path)
+                ),
             }
         );
         assert_eq!(fs::read(&expected_rpm_path).unwrap(), rpm_bytes);
@@ -1770,9 +2097,160 @@ mod tests {
             deb_outcome.action,
             InstallAction::DownloadedPackage {
                 package_path: expected_deb_path.clone(),
-                install_command: format!("sudo apt install -y {}", expected_deb_path.display()),
+                install_command: format!(
+                    "sudo apt install -y {}",
+                    shell_quote_path(&expected_deb_path)
+                ),
             }
         );
         assert_eq!(fs::read(&expected_deb_path).unwrap(), deb_bytes);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn extract_binaries_from_zip_extracts_exes_and_dll() {
+        use zip::write::SimpleFileOptions;
+
+        let tmp = TempDirCleanup::new("camcraft-win-zip-test");
+        let zip_path = tmp.0.join("camcraft-desktop-windows-x86_64.zip");
+        let staging_dir = tmp.0.join("staging");
+        fs::create_dir_all(&staging_dir).unwrap();
+
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let opts = SimpleFileOptions::default();
+
+            writer
+                .start_file("camcraft-desktop/camcraft-gui.exe", opts)
+                .unwrap();
+            writer.write_all(b"gui-exe-bytes").unwrap();
+            writer
+                .start_file("camcraft-desktop/camcraft-cli.exe", opts)
+                .unwrap();
+            writer.write_all(b"cli-exe-bytes").unwrap();
+            writer
+                .start_file("camcraft-desktop/camcraft_vcam_dshow.dll", opts)
+                .unwrap();
+            writer.write_all(b"dll-bytes").unwrap();
+            writer
+                .start_file("camcraft-desktop/README.txt", opts)
+                .unwrap();
+            writer.write_all(b"ignored-readme").unwrap();
+            writer.finish().unwrap();
+        }
+
+        extract_binaries_from_zip(&zip_path, &staging_dir).unwrap();
+
+        assert_eq!(
+            fs::read(staging_dir.join("camcraft-gui.exe")).unwrap(),
+            b"gui-exe-bytes"
+        );
+        assert_eq!(
+            fs::read(staging_dir.join("camcraft-cli.exe")).unwrap(),
+            b"cli-exe-bytes"
+        );
+        assert_eq!(
+            fs::read(staging_dir.join("camcraft_vcam_dshow.dll")).unwrap(),
+            b"dll-bytes"
+        );
+        assert!(!staging_dir.join("README.txt").exists());
+    }
+
+    #[test]
+    fn detect_windows_install_kind_distinguishes_setup_and_portable() {
+        assert_eq!(
+            detect_windows_install_kind_from(
+                Path::new(r"C:\Program Files\CamCraft\camcraft-gui.exe"),
+                false
+            ),
+            InstallKind::WindowsInstaller
+        );
+        assert_eq!(
+            detect_windows_install_kind_from(Path::new(r"D:\Apps\CamCraft\camcraft-gui.exe"), true),
+            InstallKind::WindowsInstaller
+        );
+        assert_eq!(
+            detect_windows_install_kind_from(
+                Path::new(r"D:\Portable\CamCraft\camcraft-gui.exe"),
+                false
+            ),
+            InstallKind::PortableArchive
+        );
+    }
+
+    #[test]
+    fn select_windows_asset_prefers_setup_exe_for_windows_installer_and_zip_for_portable() {
+        let assets = [
+            "camcraft-desktop-windows-x86_64.zip",
+            "CamCraft-Setup-v0.3.0-x86_64.exe",
+            "SHA256SUMS.txt",
+        ];
+        assert_eq!(
+            select_windows_asset_for_install_kind(
+                &assets,
+                &InstallKind::WindowsInstaller,
+                "x86_64"
+            ),
+            Some("CamCraft-Setup-v0.3.0-x86_64.exe")
+        );
+        assert_eq!(
+            select_windows_asset_for_install_kind(&assets, &InstallKind::PortableArchive, "x86_64"),
+            Some("camcraft-desktop-windows-x86_64.zip")
+        );
+
+        let zip_only = ["camcraft-desktop-windows-x86_64.zip"];
+        assert_eq!(
+            select_windows_asset_for_install_kind(
+                &zip_only,
+                &InstallKind::WindowsInstaller,
+                "x86_64"
+            ),
+            Some("camcraft-desktop-windows-x86_64.zip")
+        );
+    }
+
+    #[test]
+    fn windows_installer_update_downloads_and_verifies_exe() {
+        let tmp = TempDirCleanup::new("camcraft-win-setup-test");
+        let setup_bytes = b"MZ-fake-inno-setup-installer".to_vec();
+        let setup_name = "CamCraft-Setup-v0.3.0-x86_64.exe";
+        let sums = format!("{}  {setup_name}\n", sha256_hex(&setup_bytes));
+
+        let mut routes = HashMap::new();
+        routes.insert(format!("/{setup_name}"), setup_bytes.clone());
+        routes.insert("/SHA256SUMS.txt".to_owned(), sums.into_bytes());
+        let base_url = spawn_route_http_server(routes, 2);
+
+        let release = ReleaseInfo {
+            tag_name: "v0.3.0".into(),
+            version: "0.3.0".into(),
+            release_notes: String::new(),
+            html_url: String::new(),
+            asset_name: setup_name.into(),
+            download_url: format!("{base_url}/{setup_name}"),
+            asset_size: setup_bytes.len() as u64,
+            checksums_url: Some(format!("{base_url}/SHA256SUMS.txt")),
+        };
+
+        let outcome = download_and_install_update_with_options(
+            &release,
+            "camcraft-gui.exe",
+            &InstallKind::WindowsInstaller,
+            Some(&tmp.0),
+            false,
+            |_| {},
+        )
+        .unwrap();
+
+        let expected_path = tmp.0.join(setup_name);
+        assert_eq!(
+            outcome.action,
+            InstallAction::DownloadedPackage {
+                package_path: expected_path.clone(),
+                install_command: format!("\"{}\"", expected_path.display()),
+            }
+        );
+        assert_eq!(fs::read(&expected_path).unwrap(), setup_bytes);
     }
 }

@@ -10,7 +10,19 @@
 //! - Runs in a dedicated bounded-channel worker thread (`camcraft-vmic`) to keep
 //!   the async Tokio receiver loop non-blocking and drop stale audio under load.
 
+#[cfg(target_os = "windows")]
+#[path = "vmic_win.rs"]
+pub mod windows;
+
+#[cfg(target_os = "windows")]
+pub use windows::{
+    OpusAudioDecoder, VirtualMicSink, ensure_virtual_mic, ensure_virtual_mic_for_device,
+    ensure_virtual_mic_with_channels, is_virtual_cable_name, list_audio_output_devices,
+};
+
+#[cfg(target_os = "linux")]
 use std::io::Write;
+#[cfg(target_os = "linux")]
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,13 +32,18 @@ use std::time::Duration;
 use bytes::Bytes;
 use camcraft_protocol::AudioConfigPayload;
 use crossbeam_channel::{Receiver, RecvTimeoutError, SendTimeoutError, Sender, TrySendError};
+#[cfg(target_os = "linux")]
 use ffmpeg_next::util::error::EAGAIN;
+#[cfg(target_os = "linux")]
 use ffmpeg_next::util::format::sample::{Sample, Type as SampleType};
+#[cfg(target_os = "linux")]
 use ffmpeg_next::util::frame::audio::Audio as AudioFrame;
 use thiserror::Error;
 use tracing::{debug, info, warn};
 
-use crate::{AudioOutputSink, CoreError};
+use crate::AudioOutputSink;
+#[cfg(any(target_os = "linux", test))]
+use crate::CoreError;
 
 /// Default PipeWire/PulseAudio null sink name receiving decoded CamCraft audio.
 pub const DEFAULT_SINK_NAME: &str = "camcraft_sink";
@@ -111,7 +128,7 @@ pub enum VmicError {
     Io(#[from] std::io::Error),
 }
 
-/// Details about the active PipeWire/PulseAudio virtual microphone nodes.
+/// Details about the active desktop virtual microphone nodes/device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtualMicInfo {
     pub sink_name: String,
@@ -119,6 +136,21 @@ pub struct VirtualMicInfo {
     pub description: String,
     pub created_sink_module: Option<u32>,
     pub created_source_module: Option<u32>,
+}
+
+/// Host playback audio device candidate (primarily used on Windows WASAPI virtual-cable routing).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioOutputDeviceInfo {
+    pub name: String,
+    pub is_virtual_cable: bool,
+    pub is_default: bool,
+}
+
+/// Lists available host audio playback devices (`Vec::new()` on Linux PipeWire hosts).
+#[cfg(not(target_os = "windows"))]
+#[must_use]
+pub fn list_audio_output_devices() -> Vec<AudioOutputDeviceInfo> {
+    Vec::new()
 }
 
 /// Real-time audio volume level telemetry derived from incoming PCM S16LE frames.
@@ -258,6 +290,7 @@ fn amplitude_to_dbfs(amplitude: f64) -> f32 {
     (db as f32).clamp(DB_FLOOR, 0.0)
 }
 
+#[cfg(target_os = "linux")]
 fn run_pactl(args: &[&str]) -> Result<String, VmicError> {
     let output = Command::new("pactl")
         .args(args)
@@ -278,6 +311,7 @@ fn run_pactl(args: &[&str]) -> Result<String, VmicError> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+#[cfg(target_os = "linux")]
 fn load_pactl_module(
     primary_args: &[&str],
     fallback_args: &[&str],
@@ -292,6 +326,7 @@ fn load_pactl_module(
     Ok(stdout.trim().parse::<u32>().ok())
 }
 
+#[cfg(target_os = "linux")]
 fn unload_pactl_modules_matching(needle: &str) {
     let Ok(modules_out) = run_pactl(&["list", "short", "modules"]) else {
         return;
@@ -306,12 +341,14 @@ fn unload_pactl_modules_matching(needle: &str) {
 
 /// Checks the current PipeWire/PulseAudio user session and creates the
 /// `"CamCraft Virtual Mic"` source (and backing `camcraft_sink`) with Mono layout if missing.
+#[cfg(target_os = "linux")]
 pub fn ensure_virtual_mic() -> Result<VirtualMicInfo, VmicError> {
     ensure_virtual_mic_with_channels(DEFAULT_CHANNELS)
 }
 
 /// Checks the current PipeWire/PulseAudio user session and ensures `"CamCraft Virtual Mic"`
 /// and `camcraft_sink` are provisioned with the requested channel count (`1` = Mono, `2` = Stereo).
+#[cfg(target_os = "linux")]
 pub fn ensure_virtual_mic_with_channels(channels: u16) -> Result<VirtualMicInfo, VmicError> {
     validate_pcm_format(DEFAULT_SAMPLE_RATE, channels)?;
     let ch_arg = format!("channels={channels}");
@@ -439,7 +476,7 @@ pub fn ensure_virtual_mic_with_channels(channels: u16) -> Result<VirtualMicInfo,
     })
 }
 
-fn validate_pcm_format(sample_rate: u32, channels: u16) -> Result<(), VmicError> {
+pub(crate) fn validate_pcm_format(sample_rate: u32, channels: u16) -> Result<(), VmicError> {
     if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate) {
         return Err(VmicError::InvalidFormat {
             sample_rate,
@@ -459,6 +496,7 @@ fn validate_pcm_format(sample_rate: u32, channels: u16) -> Result<(), VmicError>
 
 /// PipeWire / PulseAudio virtual microphone sink streaming PCM S16LE audio
 /// into `camcraft_sink` via `pacat` (with `pw-cat` fallback).
+#[cfg(target_os = "linux")]
 pub struct VirtualMicSink {
     sink_name: String,
     source_name: String,
@@ -469,6 +507,7 @@ pub struct VirtualMicSink {
     active_backend: Option<&'static str>,
 }
 
+#[cfg(target_os = "linux")]
 impl VirtualMicSink {
     /// Creates a sink targeting an explicit PipeWire/PulseAudio sink and source pair.
     #[must_use]
@@ -740,12 +779,14 @@ impl VirtualMicSink {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for VirtualMicSink {
     fn drop(&mut self) {
         self.close();
     }
 }
 
+#[cfg(target_os = "linux")]
 impl AudioOutputSink for VirtualMicSink {
     fn write_samples(
         &mut self,
@@ -859,6 +900,7 @@ pub fn build_opus_head_extradata(sample_rate: u32, channels: u16) -> [u8; 19] {
     head
 }
 
+#[cfg(target_os = "linux")]
 #[inline]
 fn f32_to_i16_sample(sample: f32) -> i16 {
     if !sample.is_finite() {
@@ -869,6 +911,7 @@ fn f32_to_i16_sample(sample: f32) -> i16 {
 
 /// FFmpeg built-in Opus decoder producing interleaved 16-bit little-endian PCM in a reusable
 /// scratch buffer (zero per-frame heap allocations in steady state).
+#[cfg(target_os = "linux")]
 pub struct OpusAudioDecoder {
     decoder: ffmpeg_next::codec::decoder::Audio,
     raw_frame: AudioFrame,
@@ -876,6 +919,7 @@ pub struct OpusAudioDecoder {
     channels: u16,
 }
 
+#[cfg(target_os = "linux")]
 impl OpusAudioDecoder {
     /// Initializes an FFmpeg Opus decoder configured via RFC 7845 `OpusHead` extradata.
     pub fn new(sample_rate: u32, channels: u16) -> Result<Self, VmicError> {

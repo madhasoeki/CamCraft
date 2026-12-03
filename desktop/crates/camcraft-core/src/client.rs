@@ -17,7 +17,9 @@ use camcraft_protocol::{
 };
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpSocket, TcpStream};
+#[cfg(target_os = "linux")]
+use tokio::net::TcpSocket;
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tracing::{debug, error, info, warn};
 
@@ -467,6 +469,7 @@ async fn run_client_loop_inner(
     .await
 }
 
+#[cfg(target_os = "linux")]
 async fn run_aoa_client_loop_inner(
     config: &ClientConfig,
     event_tx: mpsc::Sender<ClientEvent>,
@@ -512,6 +515,23 @@ async fn run_aoa_client_loop_inner(
 
     let _ = tokio::task::spawn_blocking(move || aoa_handle.stop_and_join()).await;
     loop_res
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn run_aoa_client_loop_inner(
+    _config: &ClientConfig,
+    event_tx: mpsc::Sender<ClientEvent>,
+    _shutdown: Arc<AtomicBool>,
+    _hello_seen: Option<&AtomicBool>,
+    emit_disconnected: bool,
+) -> Result<(), ClientError> {
+    let err = ClientError::UsbAoa(crate::usb_aoa::UsbAoaError::UnsupportedPlatform);
+    if emit_disconnected {
+        let _ = event_tx
+            .send(ClientEvent::Disconnected(err.to_string()))
+            .await;
+    }
+    Err(err)
 }
 
 /// Runs the bidirectional CCFT v1 read/write/heartbeat/stats session over an arbitrary
@@ -925,6 +945,7 @@ async fn connect_tcp(
     connect_plain(endpoint, connect_timeout).await
 }
 
+#[cfg(any(target_os = "linux", target_os = "android", test))]
 fn error_informativeness_rank(err: &std::io::Error) -> u8 {
     let is_unreachable = matches!(
         err.kind(),
@@ -954,6 +975,7 @@ fn error_informativeness_rank(err: &std::io::Error) -> u8 {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "android", test))]
 fn pick_most_informative_connect_error(errors: Vec<std::io::Error>) -> std::io::Error {
     errors
         .into_iter()

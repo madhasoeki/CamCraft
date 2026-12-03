@@ -63,6 +63,39 @@ jobs:
         working-directory: desktop
         run: cargo test --workspace --locked
 
+  rust-windows:
+    name: Rust Windows (fmt, clippy, test, release build)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "desktop -> target"
+
+      - name: Check formatting (rustfmt)
+        working-directory: desktop
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy linter
+        working-directory: desktop
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        working-directory: desktop
+        run: cargo test --workspace --locked
+
+      - name: Build Windows release binaries and DirectShow COM DLL
+        working-directory: desktop
+        run: cargo build --release --locked -p camcraft-gui -p camcraft-cli -p camcraft-vcam-dshow -p camcraft-setup
+
   android:
     name: Android (test, lint, debug APK)
     runs-on: ubuntu-latest
