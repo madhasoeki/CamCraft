@@ -15,7 +15,9 @@ import android.content.pm.ServiceInfo
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.camera.core.MeteringPoint
@@ -210,9 +212,12 @@ class CamCraftStreamService : Service() {
     private var wifiNetworkMonitor: WifiNetworkMonitor? = null
     private var wifiStreamingLock: WifiStreamingLock? = null
 
-    /** Most recent `startId` delivered to [onStartCommand]; used to stop an idle USB-only service. */
-    @Volatile
+    /**
+     * Most recent `startId` delivered to [onStartCommand]; used to stop an idle USB-only service.
+     * Written and read only on the main thread, like every other start-command decision.
+     */
     private var latestStartId: Int = 0
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     /** Per-session video writer fed by the encoder through a bounded [VideoSendQueue]. */
     @Volatile
@@ -390,6 +395,9 @@ class CamCraftStreamService : Service() {
             isStopping.set(true)
             videoSenderToStop = activeVideoSender
             activeVideoSender = null
+            // Released under lifecycleLock: a connection admitted after this point sees isStopping.
+            wifiStreamingLock?.releaseAll()
+            wifiStreamingLock = null
             if (isUsbReceiverRegistered) {
                 try {
                     unregisterReceiver(usbDetachedReceiver)
@@ -431,9 +439,8 @@ class CamCraftStreamService : Service() {
             pendingPreviewView = null
         }
         dispatchCapturedStopTransports(stopTargets)
+        mainHandler.removeCallbacksAndMessages(null)
         videoSenderToStop?.shutdown()
-        wifiStreamingLock?.releaseAll()
-        wifiStreamingLock = null
         audioToRelease?.release()
         cameraToRelease?.release()
         serviceScope.cancel()
@@ -768,9 +775,17 @@ class CamCraftStreamService : Service() {
     /**
      * Stops the service once a USB Direct session is over and nothing else needs it: no Wi-Fi
      * listener was started, no client is connected, and no newer USB session is queued.
-     * [stopSelfResult] refuses if a newer start command is already pending.
+     *
+     * The check and the stop run on the main thread, the same thread as [onStartCommand], so a
+     * start command is either fully admitted (its listener/USB job is visible to the check) or not
+     * yet delivered (then [stopSelfResult] refuses, because its `startId` is newer than
+     * [latestStartId]). An older cleanup can therefore never stop newly admitted work.
      */
     private fun stopIfIdleAfterUsbSession(finishedJob: Job?) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { stopIfIdleAfterUsbSession(finishedJob) }
+            return
+        }
         val idle = synchronized(lifecycleLock) {
             val current = usbJob
             val newerUsbJobQueued = current != null && current !== finishedJob && current.isActive
@@ -897,6 +912,11 @@ class CamCraftStreamService : Service() {
     }
 
     private suspend fun handleClientConnection(clientSocket: Socket) {
+        // Loopback = USB via `adb reverse`; anything else is a Wi-Fi/LAN receiver.
+        val isLanClient = clientSocket.inetAddress?.isLoopbackAddress == false
+        // Acquired under lifecycleLock after the stopping check, and released through this same
+        // captured instance, so teardown's releaseAll() can never be followed by an acquire.
+        val heldWifiLock: WifiStreamingLock?
         synchronized(lifecycleLock) {
             if (isStopping.get() || isUsbBlockingTcpAdmission(usbJob?.isActive == true, usbAttemptTracker)) {
                 Log.i(TAG, "Ignoring incoming TCP connection (stopping or USB AOA active)")
@@ -906,15 +926,11 @@ class CamCraftStreamService : Service() {
                 return
             }
             activeTcpSockets.add(clientSocket)
+            heldWifiLock = if (isLanClient) wifiStreamingLock?.also { it.acquire() } else null
         }
 
         val clientIp = clientSocket.inetAddress?.hostAddress ?: "unknown"
         Log.i(TAG, "PC Client connected from $clientIp")
-        // Loopback = USB via `adb reverse`; anything else is a Wi-Fi/LAN receiver.
-        val isLanClient = clientSocket.inetAddress?.isLoopbackAddress == false
-        if (isLanClient) {
-            wifiStreamingLock?.acquire()
-        }
 
         var inputStream: DataInputStream? = null
         var outputStream: OutputStream? = null
@@ -961,9 +977,7 @@ class CamCraftStreamService : Service() {
             synchronized(lifecycleLock) {
                 activeTcpSockets.remove(clientSocket)
             }
-            if (isLanClient) {
-                wifiStreamingLock?.release()
-            }
+            heldWifiLock?.release()
         }
     }
 

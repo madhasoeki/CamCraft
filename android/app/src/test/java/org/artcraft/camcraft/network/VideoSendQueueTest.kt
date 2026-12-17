@@ -109,6 +109,28 @@ class VideoSendQueueTest {
     }
 
     @Test
+    fun staleGenerationCannotEvictNewerConfigAndNewerGenerationPurgesOlderPackets() {
+        val q = newQueue()
+        val cfg = byteArrayOf(1)
+        // Generation 1 queues a config and a frame.
+        assertTrue(q.offer(PacketType.VIDEO_CONFIG, CcftFlags.NONE, 10, cfg, 0, 1, encoderGeneration = 1))
+        assertTrue(q.offer(PacketType.VIDEO_FRAME, CcftFlags.KEYFRAME, 11, cfg, 0, 1, encoderGeneration = 1))
+        // Generation 2 arrives: older-generation packets are discarded.
+        assertTrue(q.offer(PacketType.VIDEO_CONFIG, CcftFlags.NONE, 20, cfg, 0, 1, encoderGeneration = 2))
+        // A late config and frame from generation 1 are rejected without touching the queue.
+        assertFalse(q.offer(PacketType.VIDEO_CONFIG, CcftFlags.NONE, 12, cfg, 0, 1, encoderGeneration = 1))
+        assertFalse(q.offer(PacketType.VIDEO_FRAME, CcftFlags.NONE, 13, cfg, 0, 1, encoderGeneration = 1))
+        assertTrue(q.offer(PacketType.VIDEO_FRAME, CcftFlags.KEYFRAME, 21, cfg, 0, 1, encoderGeneration = 2))
+
+        val first = q.poll()!!
+        assertEquals(PacketType.VIDEO_CONFIG, first.type)
+        assertEquals(2L, first.encoderGeneration)
+        q.recycle(first)
+        assertEquals(listOf(21L), q.drainPts())
+        assertEquals(0L, q.droppedFrames)
+    }
+
+    @Test
     fun closeWakesBlockedTakerAndRejectsOffers() {
         val q = newQueue()
         val started = CountDownLatch(1)

@@ -81,6 +81,7 @@ class VideoSendQueue(
     private var closed = false
     private var awaitingKeyframe = false
     private var lastKeyframeRequestNs: Long? = null
+    private var newestGeneration = Long.MIN_VALUE
 
     /** Video frames discarded because the link was congested (since creation). */
     @Volatile
@@ -94,8 +95,12 @@ class VideoSendQueue(
     /**
      * Queues a copy of `payload[offset, offset + length)`.
      *
-     * [cameraConfigId] and [encoderGeneration] are carried through to [Packet] untouched so the
-     * writer can check, at send time, that the packet still belongs to the current pipeline.
+     * [cameraConfigId] and [encoderGeneration] are carried through to [Packet] so the writer can
+     * check, at send time, that the packet still belongs to the current pipeline. Generations only
+     * grow: a packet older than the newest generation seen is rejected before it can touch the
+     * queue (so a late callback from a retired encoder cannot evict the new encoder's
+     * `VIDEO_CONFIG`), and the first packet of a newer generation discards queued packets of older
+     * generations, which the writer would reject anyway.
      *
      * @return `true` if the packet was queued, `false` if it was dropped or the queue is closed.
      */
@@ -116,6 +121,11 @@ class VideoSendQueue(
         var askForKeyframe = false
         val accepted = synchronized(lock) {
             if (closed) return false
+            if (encoderGeneration < newestGeneration) return false
+            if (encoderGeneration > newestGeneration) {
+                newestGeneration = encoderGeneration
+                removeWhere { it.encoderGeneration < encoderGeneration }
+            }
 
             when (type) {
                 PacketType.VIDEO_CONFIG -> {
