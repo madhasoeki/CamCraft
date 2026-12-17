@@ -6,6 +6,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -160,5 +161,91 @@ class VideoSendQueueTest {
         q.offerFrame(42, keyframe = true)
         taker.join(TimeUnit.SECONDS.toMillis(2))
         assertEquals(42L, taken)
+    }
+
+    @Test
+    fun configSurvivesPredictiveOverflowAndRecovery() {
+        val q = newQueue(capacity = 1)
+        assertTrue(q.offer(PacketType.VIDEO_CONFIG, CcftFlags.NONE, 10, byteArrayOf(42), 0, 1))
+        assertTrue(q.offerFrame(11))
+        assertFalse(q.offerFrame(12))
+        assertTrue(q.offerFrame(13, keyframe = true))
+
+        val config = q.poll()!!
+        assertEquals(PacketType.VIDEO_CONFIG, config.type)
+        assertArrayEquals(byteArrayOf(42), config.data.copyOf(config.length))
+        q.recycle(config)
+        assertEquals(listOf(13L), q.drainPts())
+        assertEquals(2L, q.droppedFrames)
+        assertEquals(1, keyframeRequests)
+    }
+
+    @Test
+    fun keyframeRequestCooldownAllowsRetryExactlyAtDeadline() {
+        val q = VideoSendQueue(nanoTime = { clockNs }, requestKeyframe = { keyframeRequests++ })
+        for (pts in 1L..3L) assertTrue(q.offerFrame(pts))
+        assertFalse(q.offerFrame(4))
+        assertEquals(1, keyframeRequests)
+
+        clockNs = 299_999_999L
+        assertFalse(q.offerFrame(5))
+        assertEquals(1, keyframeRequests)
+        clockNs++
+        assertFalse(q.offerFrame(6))
+        assertEquals(2, keyframeRequests)
+    }
+
+    @Test
+    fun packetOwnedByWriterIsUnchangedWhenNewGenerationReplacesQueuedPackets() {
+        val q = newQueue(capacity = 1)
+        val originalFlags = CcftFlags.KEYFRAME or CcftFlags.CODEC_HEVC
+        assertTrue(q.offer(PacketType.VIDEO_FRAME, originalFlags, 10, byteArrayOf(1, 2), 0, 2, 101, 1))
+        val inFlight = q.poll()!!
+        assertTrue(q.offer(PacketType.VIDEO_FRAME, CcftFlags.NONE, 11, byteArrayOf(3), 0, 1, 101, 1))
+        assertTrue(q.offer(PacketType.VIDEO_CONFIG, CcftFlags.NONE, 20, byteArrayOf(4), 0, 1, 102, 2))
+
+        assertEquals(PacketType.VIDEO_FRAME, inFlight.type)
+        assertEquals(originalFlags, inFlight.flags)
+        assertEquals(10L, inFlight.ptsUs)
+        assertEquals(101L, inFlight.cameraConfigId)
+        assertEquals(1L, inFlight.encoderGeneration)
+        assertArrayEquals(byteArrayOf(1, 2), inFlight.data.copyOf(inFlight.length))
+        q.recycle(inFlight)
+
+        val current = q.poll()!!
+        assertEquals(PacketType.VIDEO_CONFIG, current.type)
+        assertEquals(102L, current.cameraConfigId)
+        assertEquals(2L, current.encoderGeneration)
+        assertArrayEquals(byteArrayOf(4), current.data.copyOf(current.length))
+        q.recycle(current)
+        assertNull(q.poll())
+    }
+
+    @Test
+    fun invalidSliceDoesNotAdvanceGenerationOrDiscardQueuedFrame() {
+        val q = newQueue()
+        assertTrue(q.offerFrame(1, keyframe = true))
+        assertThrows(IllegalArgumentException::class.java) {
+            q.offer(PacketType.VIDEO_CONFIG, CcftFlags.NONE, 2, byteArrayOf(1), 1, 1, encoderGeneration = 1)
+        }
+        assertTrue(q.offerFrame(3))
+        assertEquals(listOf(1L, 3L), q.drainPts())
+        assertEquals(0L, q.droppedFrames)
+    }
+
+    @Test(timeout = 2_000)
+    fun closeDiscardsPendingPacketsEvenIfWriterStillOwnsOne() {
+        val q = newQueue()
+        assertTrue(q.offerFrame(1, keyframe = true))
+        val inFlight = q.poll()!!
+        assertTrue(q.offerFrame(2))
+
+        q.close()
+        assertEquals(0, q.size)
+        assertNull(q.poll())
+        assertNull(q.take())
+        assertEquals(1L, inFlight.ptsUs)
+        q.recycle(inFlight)
+        assertFalse(q.offerFrame(3, keyframe = true))
     }
 }
