@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Android: Direct USB no longer exposes the phone on Wi-Fi.** Starting a USB AOA session no longer opens the LAN TCP server (`9876`) or the mDNS advertisement; the service stops itself when the USB session ends and no Wi-Fi server was started.
+- **Android: non-blocking video send queue (`VideoSendQueue`).** The `MediaCodec` drain thread hands frames to a per-session writer thread through a 3-frame queue. On congestion, stale P-frames are dropped and an IDR is requested (rate-limited to 300 ms) instead of letting latency build up in the socket. LAN clients also use a 128 KiB `SO_SNDBUF`.
+- **Android: Wi-Fi low-latency lock (`WifiStreamingLock`).** LAN sessions hold `WIFI_MODE_FULL_LOW_LATENCY` + `WIFI_MODE_FULL_HIGH_PERF` locks to keep Wi-Fi out of power save (adds the `WAKE_LOCK` permission).
+
 ## [0.1.0] - 2026-12-02
 
 ### Added
