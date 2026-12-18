@@ -2437,7 +2437,14 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn h264_decoder_avoids_yuv_swscale_for_planar_420_streams() {
-        let mut dec = H264Decoder::new(false).expect("H264Decoder should init");
+        // Force software decode: on hosts with a working VA-API GPU, hardware frames are
+        // transferred back as NV12, which legitimately needs the YUV scaler. This test
+        // only covers the software YUV420P/YUVJ420P direct-pack path.
+        let mut dec = H264Decoder::with_options(DecoderOptions {
+            prefer_hardware_decode: false,
+            ..DecoderOptions::default()
+        })
+        .expect("H264Decoder should init");
         dec.decode_config(0, SPS_PPS_64X64).unwrap();
         let frames = dec.decode_frame(1_000, true, IDR_64X64_RED).unwrap();
         assert_eq!(frames.len(), 1);
