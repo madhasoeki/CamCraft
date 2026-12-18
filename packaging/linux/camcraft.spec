@@ -26,7 +26,7 @@
     end
   end
   if v == "" then
-    v = "0.1.0"
+    v = "0.2.0"
   end
   v = v:gsub("^[vV]", ""):gsub("-", "~")
   print(v)
@@ -136,6 +136,9 @@ gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || :
 %attr(0644,root,root) /usr/lib/udev/rules.d/70-camcraft-aoa.rules
 
 %changelog
+* Fri Dec 18 2026 ArtCraft <maintainers@artcraft.org> - 0.2.0-1
+- Add native Windows desktop receiver, DirectShow virtual camera, WASAPI virtual mic, and Inno Setup installer; harden Android USB/Wi-Fi streaming and upgrade egui/eframe to 0.38
+
 * Wed Dec 02 2026 ArtCraft <maintainers@artcraft.org> - 0.1.0-1
 - Add Stereo/Mono + PCM/Opus audio streaming, Wi-Fi QR code pairing, True Manual Focus, VA-API hwaccel probe, and AOA/PipeWire stability fixes
 

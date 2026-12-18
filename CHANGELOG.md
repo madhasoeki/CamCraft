@@ -7,10 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-18
+
+### Added
+- **Native Windows 10/11 Desktop Receiver & Installer:**
+  - Added native Windows support across `camcraft-core`, `camcraft-gui`, and `camcraft-cli` with OpenH264 software decoding and full feature parity with Linux.
+  - Added DirectShow virtual camera COM filter DLL (`camcraft-vcam-dshow`) with automatic registration and OBS Virtual Camera compatibility, plus WASAPI virtual microphone output device selection (`cpal`).
+  - Added Windows installer (`camcraft-setup`, Inno Setup script `packaging/windows/camcraft.iss`), portable ZIP archive packaging, Windows CI (`rust-windows`), and automated Windows Release assets (`CamCraft-Setup-vX.Y.Z-x86_64.exe`, `camcraft-desktop-windows-x86_64.zip`).
+
 ### Changed
-- **Android: Direct USB no longer exposes the phone on Wi-Fi.** Starting a USB AOA session no longer opens the LAN TCP server (`9876`) or the mDNS advertisement; the service stops itself when the USB session ends and no Wi-Fi server was started.
-- **Android: non-blocking video send queue (`VideoSendQueue`).** The `MediaCodec` drain thread hands frames to a per-session writer thread through a 3-frame queue. On congestion, stale P-frames are dropped and an IDR is requested (rate-limited to 300 ms) instead of letting latency build up in the socket. LAN clients also use a 128 KiB `SO_SNDBUF`.
-- **Android: Wi-Fi low-latency lock (`WifiStreamingLock`).** LAN sessions hold `WIFI_MODE_FULL_LOW_LATENCY` + `WIFI_MODE_FULL_HIGH_PERF` locks to keep Wi-Fi out of power save (adds the `WAKE_LOCK` permission).
+- **Android: Direct USB no longer exposes the phone on Wi-Fi (`#38`).** Starting a USB AOA session no longer opens the LAN TCP server (`9876`) or the mDNS advertisement; the service stops itself when the USB session ends and no Wi-Fi server was started.
+- **Android: non-blocking video send queue (`VideoSendQueue`, `#38`).** The `MediaCodec` drain thread hands frames to a per-session writer thread through a 3-frame queue. On congestion, stale P-frames are dropped and an IDR is requested (rate-limited to 300 ms) instead of letting latency build up in the socket. LAN clients also use a 128 KiB `SO_SNDBUF`.
+- **Android: Wi-Fi low-latency lock (`WifiStreamingLock`, `#38`).** LAN sessions hold `WIFI_MODE_FULL_LOW_LATENCY` + `WIFI_MODE_FULL_HIGH_PERF` locks to keep Wi-Fi out of power save (adds the `WAKE_LOCK` permission).
+- **Dependencies & Tooling:** Upgraded `eframe`/`egui` to `0.38.0` (migrated `Visuals::code.bg_color` and `TextureHandle::resolution_vec2`, grouped `egui`/`eframe` in `.github/dependabot.yml`, `#31`), `ureq` `3.6.0` (`#35`), `sha2` `0.11.3` (`#30`), `serde` `1.0.230` (`#37`), Kotlin `2.5.0` (`#33`), Gradle Wrapper `9.9.3` (`#34`), and AndroidX Compose BOM `2026.12.00` (`#36`). Synced packaging version defaults to `0.2.0`.
+
+### Fixed
+- **Linux Clippy & VA-API Test Stability:** Gated Windows-only helpers in `adb.rs` and `decoder_transform.rs` for Linux `clippy` (`#38`) and forced software decoding in `h264_decoder_avoids_yuv_swscale_for_planar_420_streams` so the unit test passes on Linux hosts with working VA-API GPUs (`#39`).
 
 ## [0.1.0] - 2026-12-02
 
@@ -92,7 +104,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Maintainer-controlled GitHub Release CD (manual `workflow_dispatch` or `vX.Y.Z` tag push) producing Fedora x86_64 tarballs, generic Linux x86_64 tarballs, signed/fallback Android APKs, and `SHA256SUMS.txt`.
   - Secret-configured AI PR Review Agent (`AI_API_ENDPOINT`, `AI_API_KEY`, `AI_MODEL`).
 
-[Unreleased]: https://github.com/madhasoeki/CamCraft/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/madhasoeki/CamCraft/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/madhasoeki/CamCraft/releases/tag/v0.2.0
 [0.1.0]: https://github.com/madhasoeki/CamCraft/releases/tag/v0.1.0
 [0.0.3]: https://github.com/madhasoeki/CamCraft/releases/tag/v0.0.3
 [0.0.2]: https://github.com/madhasoeki/CamCraft/releases/tag/v0.0.2

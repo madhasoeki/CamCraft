@@ -677,7 +677,7 @@ dependencies = [
 
 [[package]]
 name = "camcraft-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "camcraft-core",
@@ -691,7 +691,7 @@ dependencies = [
 
 [[package]]
 name = "camcraft-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -721,7 +721,7 @@ dependencies = [
 
 [[package]]
 name = "camcraft-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "camcraft-core",
@@ -737,7 +737,7 @@ dependencies = [
 
 [[package]]
 name = "camcraft-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "serde",
@@ -747,7 +747,7 @@ dependencies = [
 
 [[package]]
 name = "camcraft-setup"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "camcraft-core",
@@ -758,7 +758,7 @@ dependencies = [
 
 [[package]]
 name = "camcraft-vcam-dshow"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "windows-sys 0.101.0",
 ]
