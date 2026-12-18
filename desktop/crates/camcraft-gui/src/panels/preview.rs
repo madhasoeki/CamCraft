@@ -26,7 +26,7 @@ pub(crate) fn render_preview_canvas(app: &mut CamCraftApp, ui: &mut egui::Ui, si
         } else if app.is_connected()
             && let Some(ref tex) = app.preview_texture
         {
-            let tex_size = tex.size_vec2();
+            let tex_size = tex.resolution_vec2();
             let swapped = app.rotation_deg == 90 || app.rotation_deg == 270;
             let logical_aspect = if tex_size.y > 0.0 {
                 if swapped {
