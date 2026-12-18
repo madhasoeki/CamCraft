@@ -234,7 +234,8 @@ pub fn copy_transformed_yuv420p_planes(
 }
 
 /// Converts planar YUV420P slices into downscaled/contiguous `RGBA` bytes in `dst`, reusing
-/// `dst`'s existing heap capacity whenever possible.
+/// `dst`'s existing heap capacity whenever possible. Used by the Windows OpenH264 decoder.
+#[cfg(target_os = "windows")]
 #[allow(clippy::too_many_arguments)]
 pub fn convert_yuv420p_planes_to_rgba_scaled(
     y: &[u8],

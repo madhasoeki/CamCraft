@@ -15,7 +15,9 @@ import android.content.pm.ServiceInfo
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.camera.core.MeteringPoint
@@ -208,6 +210,29 @@ class CamCraftStreamService : Service() {
     private var cameraStreamManager: CameraStreamManager? = null
     private var mdnsAdvertiser: MdnsAdvertiser? = null
     private var wifiNetworkMonitor: WifiNetworkMonitor? = null
+    private var wifiStreamingLock: WifiStreamingLock? = null
+
+    /**
+     * Most recent `startId` delivered to [onStartCommand]; used to stop an idle USB-only service.
+     * Written and read only on the main thread, like every other start-command decision.
+     */
+    private var latestStartId: Int = 0
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** Per-session video writer fed by the encoder through a bounded [VideoSendQueue]. */
+    @Volatile
+    private var activeVideoSender: VideoSender? = null
+
+    private class VideoSender(
+        val sessionId: Long,
+        val queue: VideoSendQueue,
+        val thread: Thread,
+    ) {
+        fun shutdown() {
+            queue.close()
+            thread.interrupt()
+        }
+    }
 
     private val controlCoordinator = ControlStateAckCoordinator(_serviceState) {
         // Outbound session ACKs are dispatched atomically via ownedSession under orderLock.
@@ -254,6 +279,8 @@ class CamCraftStreamService : Service() {
                 )
             }
         }
+
+        wifiStreamingLock = WifiStreamingLock(this)
 
         wifiNetworkMonitor = WifiNetworkMonitor(this) { updatedIp ->
             handleWifiIpChangeUnderLock(
@@ -318,6 +345,7 @@ class CamCraftStreamService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         when (intent?.action) {
             ACTION_STOP -> {
                 Log.i(TAG, "Stop command received, shutting down CamCraft service")
@@ -332,7 +360,7 @@ class CamCraftStreamService : Service() {
             ACTION_START_USB_ACCESSORY -> {
                 Log.i(TAG, "USB accessory start command received")
                 startInForeground()
-                startServer()
+                // USB Direct does not need the LAN listener or mDNS: keep the phone off Wi-Fi.
                 val accessory = IntentCompat.getParcelableExtra(
                     intent,
                     UsbManager.EXTRA_ACCESSORY,
@@ -342,6 +370,7 @@ class CamCraftStreamService : Service() {
                     startUsbAccessorySession(accessory)
                 } else {
                     Log.w(TAG, "ACTION_START_USB_ACCESSORY received without an attached CamCraft accessory")
+                    stopIfIdleAfterUsbSession(finishedJob = null)
                 }
             }
             else -> {
@@ -361,8 +390,14 @@ class CamCraftStreamService : Service() {
         val audioToRelease: AudioStreamEngine?
         val cameraToRelease: CameraStreamManager?
         var stopTargets = CapturedStopTransports(null, emptyList(), null)
+        val videoSenderToStop: VideoSender?
         synchronized(lifecycleLock) {
             isStopping.set(true)
+            videoSenderToStop = activeVideoSender
+            activeVideoSender = null
+            // Released under lifecycleLock: a connection admitted after this point sees isStopping.
+            wifiStreamingLock?.releaseAll()
+            wifiStreamingLock = null
             if (isUsbReceiverRegistered) {
                 try {
                     unregisterReceiver(usbDetachedReceiver)
@@ -404,6 +439,8 @@ class CamCraftStreamService : Service() {
             pendingPreviewView = null
         }
         dispatchCapturedStopTransports(stopTargets)
+        mainHandler.removeCallbacksAndMessages(null)
+        videoSenderToStop?.shutdown()
         audioToRelease?.release()
         cameraToRelease?.release()
         serviceScope.cancel()
@@ -645,24 +682,125 @@ class CamCraftStreamService : Service() {
         } else {
             flags
         }
-        val sent = sendStreamPacket(
-            sessionId = sessionId,
-            packetType = packetType,
+        // Never block the MediaCodec drain thread on the socket: hand the packet to the session's
+        // writer thread. On congestion the queue drops stale frames and asks for a keyframe.
+        val sender = activeVideoSender
+        if (sender == null || sender.sessionId != sessionId) return
+        sender.queue.offer(
+            type = packetType,
             flags = outboundFlags,
             ptsUs = ptsUs,
             payload = payload,
             offset = offset,
             length = length,
-            tagLabel = "video",
-            canWriteLocked = {
-                cameraStreamManager?.isVideoPipelineCurrent(
-                    sessionId = sessionId,
-                    encoderGeneration = encoderGeneration,
-                ) == true
-            },
+            cameraConfigId = cameraConfigId,
+            encoderGeneration = encoderGeneration,
         )
-        if (sent) {
-            onFrameSent(sessionId, cameraConfigId, packetType)
+    }
+
+    private fun startVideoSender(session: ClientSessionHandle) {
+        val sessionId = session.sessionId
+        val queue = VideoSendQueue(
+            requestKeyframe = { cameraStreamManager?.requestKeyFrame(sessionId) },
+        )
+        val thread = Thread(
+            { runVideoSender(session, queue) },
+            "CamCraft-VideoWriter-$sessionId",
+        ).apply {
+            priority = Thread.MAX_PRIORITY
+            isDaemon = true
+        }
+        val previous = synchronized(lifecycleLock) {
+            val old = activeVideoSender
+            activeVideoSender = VideoSender(sessionId, queue, thread)
+            old
+        }
+        previous?.shutdown()
+        thread.start()
+    }
+
+    private fun runVideoSender(session: ClientSessionHandle, queue: VideoSendQueue) {
+        val sessionId = session.sessionId
+        try {
+            while (!session.isClosed) {
+                val packet = queue.take() ?: break
+                try {
+                    val generation = packet.encoderGeneration
+                    val sent = sendStreamPacket(
+                        sessionId = sessionId,
+                        packetType = packet.type,
+                        flags = packet.flags,
+                        ptsUs = packet.ptsUs,
+                        payload = packet.data,
+                        offset = 0,
+                        length = packet.length,
+                        tagLabel = "video",
+                        canWriteLocked = {
+                            cameraStreamManager?.isVideoPipelineCurrent(
+                                sessionId = sessionId,
+                                encoderGeneration = generation,
+                            ) == true
+                        },
+                    )
+                    if (sent) {
+                        onFrameSent(sessionId, packet.cameraConfigId, packet.type)
+                    }
+                } finally {
+                    queue.recycle(packet)
+                }
+            }
+        } catch (_: InterruptedException) {
+            // Session teardown.
+        } finally {
+            queue.close()
+            if (queue.droppedFrames > 0) {
+                Log.i(TAG, "Video writer stopped (session=$sessionId); dropped ${queue.droppedFrames} stale frames")
+            }
+        }
+    }
+
+    private fun stopVideoSender(sessionId: Long) {
+        val sender = synchronized(lifecycleLock) {
+            val current = activeVideoSender
+            if (current != null && current.sessionId == sessionId) {
+                activeVideoSender = null
+                current
+            } else {
+                null
+            }
+        }
+        sender?.shutdown()
+    }
+
+    /**
+     * Stops the service once a USB Direct session is over and nothing else needs it: no Wi-Fi
+     * listener was started, no client is connected, and no newer USB session is queued.
+     *
+     * The check and the stop run on the main thread, the same thread as [onStartCommand], so a
+     * start command is either fully admitted (its listener/USB job is visible to the check) or not
+     * yet delivered (then [stopSelfResult] refuses, because its `startId` is newer than
+     * [latestStartId]). An older cleanup can therefore never stop newly admitted work.
+     */
+    private fun stopIfIdleAfterUsbSession(finishedJob: Job?) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { stopIfIdleAfterUsbSession(finishedJob) }
+            return
+        }
+        val idle = synchronized(lifecycleLock) {
+            val current = usbJob
+            val newerUsbJobQueued = current != null && current !== finishedJob && current.isActive
+            !isStopping.get() &&
+                serverJob?.isActive != true &&
+                activeSession == null &&
+                activeTcpSockets.isEmpty() &&
+                !newerUsbJobQueued
+        }
+        if (!idle) return
+
+        if (stopSelfResult(latestStartId)) {
+            Log.i(TAG, "USB Direct session ended with no Wi-Fi server running; stopping service")
+        } else {
+            Log.i(TAG, "USB Direct session ended; newer start command pending, keeping service alive")
         }
     }
 
@@ -774,6 +912,11 @@ class CamCraftStreamService : Service() {
     }
 
     private suspend fun handleClientConnection(clientSocket: Socket) {
+        // Loopback = USB via `adb reverse`; anything else is a Wi-Fi/LAN receiver.
+        val isLanClient = clientSocket.inetAddress?.isLoopbackAddress == false
+        // Acquired under lifecycleLock after the stopping check, and released through this same
+        // captured instance, so teardown's releaseAll() can never be followed by an acquire.
+        val heldWifiLock: WifiStreamingLock?
         synchronized(lifecycleLock) {
             if (isStopping.get() || isUsbBlockingTcpAdmission(usbJob?.isActive == true, usbAttemptTracker)) {
                 Log.i(TAG, "Ignoring incoming TCP connection (stopping or USB AOA active)")
@@ -783,6 +926,7 @@ class CamCraftStreamService : Service() {
                 return
             }
             activeTcpSockets.add(clientSocket)
+            heldWifiLock = if (isLanClient) wifiStreamingLock?.also { it.acquire() } else null
         }
 
         val clientIp = clientSocket.inetAddress?.hostAddress ?: "unknown"
@@ -804,6 +948,11 @@ class CamCraftStreamService : Service() {
             clientSocket.tcpNoDelay = true
             clientSocket.keepAlive = true
             clientSocket.soTimeout = CLIENT_READ_TIMEOUT_MS
+            if (isLanClient) {
+                // Keep the kernel send buffer small so congestion reaches VideoSendQueue (which drops
+                // stale frames) instead of hiding seconds of video in the socket.
+                clientSocket.sendBufferSize = WIFI_SEND_BUFFER_BYTES
+            }
 
             outputStream = BufferedOutputStream(clientSocket.getOutputStream(), 65536)
             inputStream = DataInputStream(BufferedInputStream(clientSocket.getInputStream(), 16384))
@@ -828,6 +977,7 @@ class CamCraftStreamService : Service() {
             synchronized(lifecycleLock) {
                 activeTcpSockets.remove(clientSocket)
             }
+            heldWifiLock?.release()
         }
     }
 
@@ -837,6 +987,7 @@ class CamCraftStreamService : Service() {
                 TAG,
                 "Ignoring non-CamCraft USB accessory (${accessory.manufacturer}/${accessory.model})",
             )
+            stopIfIdleAfterUsbSession(finishedJob = null)
             return
         }
 
@@ -938,6 +1089,7 @@ class CamCraftStreamService : Service() {
                             outputStream = outputStream,
                         )
                     }
+                    stopIfIdleAfterUsbSession(finishedJob = currentCoroutineContext()[Job])
                 }
             }
         }
@@ -1109,6 +1261,9 @@ class CamCraftStreamService : Service() {
                         }
                     }
 
+                    // Writer thread for encoder output; must exist before the encoder starts.
+                    startVideoSender(sessionHandle)
+
                     // 2. Start CameraX + H.264 encoder serialized with UI lens/config commits under orderLock.
                     controlCoordinator.runIfSessionActive(
                         session = sessionHandle,
@@ -1236,6 +1391,7 @@ class CamCraftStreamService : Service() {
                     }
 
                     sessionHandle.close()
+                    stopVideoSender(sessionHandle.sessionId)
                     closeTransportBeforeStreams(
                         closeTransport = closeTransport,
                         inputStream = inputStream,
@@ -1750,6 +1906,7 @@ class CamCraftStreamService : Service() {
         const val CHANNEL_ID = "camcraft_stream_channel"
         const val NOTIFICATION_ID = 9876
         private const val CLIENT_READ_TIMEOUT_MS = 10_000
+        private const val WIFI_SEND_BUFFER_BYTES = 128 * 1024
         internal const val CONTROL_ACK_QUEUE_CAPACITY = 64
         internal const val WRITE_STALL_TIMEOUT_MS = 2_500L
         private const val WRITE_WATCHDOG_POLL_MS = 500L

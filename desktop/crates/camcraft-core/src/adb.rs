@@ -12,11 +12,16 @@ use tracing::{debug, info, warn};
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(target_os = "windows")]
 fn adb_command() -> Command {
     let mut cmd = Command::new("adb");
-    #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
+}
+
+#[cfg(not(target_os = "windows"))]
+fn adb_command() -> Command {
+    Command::new("adb")
 }
 
 /// Errors that can occur during ADB operations.
