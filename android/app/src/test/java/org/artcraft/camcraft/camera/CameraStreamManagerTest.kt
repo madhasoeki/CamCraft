@@ -1,6 +1,7 @@
 package org.artcraft.camcraft.camera
 
 import androidx.camera.core.SurfaceRequest
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -1871,5 +1872,99 @@ class CameraStreamManagerTest {
         assertTrue(adjustedSlot.isRetiring)
         assertTrue(adjustedSlot.negotiatedDimensionsCommitted)
         assertFalse(adjustedSlot.markTerminalFailureReported())
+    }
+
+    @Test
+    fun selectAspectRatioStrategyMatchesRequestedTargetRatioInsteadOfDefaultingTo4x3() {
+        assertSame(
+            AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY,
+            CameraStreamManager.selectAspectRatioStrategy(1280, 720),
+        )
+        assertSame(
+            AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY,
+            CameraStreamManager.selectAspectRatioStrategy(1920, 1080),
+        )
+        assertSame(
+            AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY,
+            CameraStreamManager.selectAspectRatioStrategy(3840, 2160),
+        )
+        assertSame(
+            AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY,
+            CameraStreamManager.selectAspectRatioStrategy(1920, 1440),
+        )
+        assertSame(
+            AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY,
+            CameraStreamManager.selectAspectRatioStrategy(4000, 3000),
+        )
+        assertSame(
+            AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY,
+            CameraStreamManager.selectAspectRatioStrategy(640, 480),
+        )
+        assertSame(
+            AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY,
+            CameraStreamManager.selectAspectRatioStrategy(0, 0),
+        )
+    }
+
+    @Test
+    fun computeUiPreviewTargetSizePreservesEncoderAspectRatioWithinCap() {
+        assertEquals(1280 to 720, CameraStreamManager.computeUiPreviewTargetSize(3840, 2160))
+        assertEquals(1280 to 720, CameraStreamManager.computeUiPreviewTargetSize(1920, 1080))
+        assertEquals(1280 to 720, CameraStreamManager.computeUiPreviewTargetSize(1280, 720))
+        assertEquals(960 to 720, CameraStreamManager.computeUiPreviewTargetSize(1600, 1200))
+        assertEquals(960 to 720, CameraStreamManager.computeUiPreviewTargetSize(4000, 3000))
+        assertEquals(640 to 480, CameraStreamManager.computeUiPreviewTargetSize(640, 480))
+    }
+
+    @Test
+    fun prioritizeResolutionsForTargetPrefers16x9Over4x3OnSamsungStyleTables() {
+        val samsungSizes = listOf(
+            4000 to 3000,
+            3840 to 2160,
+            1920 to 1440,
+            1920 to 1080,
+            1280 to 720,
+            640 to 480,
+        )
+
+        // Issue #29: 1920x1080 must select 1920x1080 (16:9), never 1920x1440 (4:3).
+        val for1080p = CameraStreamManager.prioritizeResolutionsForTarget(samsungSizes, 1920, 1080)
+        assertEquals(
+            listOf(
+                1920 to 1080,
+                3840 to 2160,
+                1280 to 720,
+                4000 to 3000,
+                1920 to 1440,
+                640 to 480,
+            ),
+            for1080p,
+        )
+
+        // Issue #29: 4K (3840x2160) must select 3840x2160 (16:9), never 4000x3000 (4:3).
+        val for4k = CameraStreamManager.prioritizeResolutionsForTarget(samsungSizes, 3840, 2160)
+        assertEquals(
+            listOf(
+                3840 to 2160,
+                1920 to 1080,
+                1280 to 720,
+                4000 to 3000,
+                1920 to 1440,
+                640 to 480,
+            ),
+            for4k,
+        )
+
+        // When exact 1080p is missing, keep 16:9 (1280x720) ahead of 4:3 (1920x1440).
+        val without1080p = listOf(1920 to 1440, 1280 to 720, 640 to 480)
+        assertEquals(
+            listOf(1280 to 720, 1920 to 1440, 640 to 480),
+            CameraStreamManager.prioritizeResolutionsForTarget(without1080p, 1920, 1080),
+        )
+
+        // Explicit 4:3 target still prioritizes 4:3 exact match first.
+        val for4x3 = CameraStreamManager.prioritizeResolutionsForTarget(samsungSizes, 1920, 1440)
+        assertEquals(1920 to 1440, for4x3.first())
+        assertEquals(samsungSizes.size, for4x3.size)
     }
 }

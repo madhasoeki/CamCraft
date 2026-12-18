@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Android: respect requested 16:9 aspect ratio in CameraX `ResolutionSelector` (`#29`).** Set explicit `AspectRatioStrategy` matching the target dimensions (instead of CameraX's 4:3 default) and added an exact-match-first `ResolutionFilter` to both the encoder and UI preview `ResolutionSelector`s, preventing devices such as Samsung Galaxy S20/S23/S26 from forcing `1920×1080` to `1920×1440` or `3840×2160` to `4000×3000`.
+
 ## [0.2.0] - 2026-12-18
 
 ### Added
