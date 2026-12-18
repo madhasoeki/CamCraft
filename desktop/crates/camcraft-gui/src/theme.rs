@@ -90,7 +90,7 @@ pub fn apply_artcraft_theme(ctx: &egui::Context) {
         visuals.extreme_bg_color = COLOR_BG_STAGE;
         visuals.text_edit_bg_color = Some(COLOR_BG_STAGE);
         visuals.faint_bg_color = COLOR_SURFACE_ELEVATED;
-        visuals.code_bg_color = COLOR_SURFACE_ELEVATED;
+        visuals.code.bg_color = COLOR_SURFACE_ELEVATED;
         visuals.warn_fg_color = COLOR_STATUS_AMBER;
         visuals.error_fg_color = COLOR_STATUS_ROSE;
         visuals.hyperlink_color = COLOR_ACCENT_BLUE;

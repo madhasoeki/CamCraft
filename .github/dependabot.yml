@@ -5,6 +5,11 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    groups:
+      egui:
+        patterns:
+          - "eframe"
+          - "egui*"
 
   - package-ecosystem: "gradle"
     directory: "/android"
