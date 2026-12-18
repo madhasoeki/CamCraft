@@ -26,6 +26,7 @@ import androidx.camera.core.MeteringPoint
 import androidx.camera.core.Preview
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.SurfaceRequest
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -44,6 +45,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.artcraft.camcraft.encoder.H264SurfaceEncoder
 import org.artcraft.camcraft.protocol.PacketType
@@ -1720,18 +1722,31 @@ class CameraStreamManager(
             !snapshot.slot.isRetiring &&
             snapshot.generation == pipelineGeneration.get()
 
+    private fun buildResolutionSelector(
+        targetWidth: Int,
+        targetHeight: Int,
+    ): ResolutionSelector = ResolutionSelector.Builder()
+        .setAspectRatioStrategy(selectAspectRatioStrategy(targetWidth, targetHeight))
+        .setResolutionStrategy(
+            ResolutionStrategy(
+                Size(targetWidth, targetHeight),
+                ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+            ),
+        )
+        .setResolutionFilter { supportedSizes, _ ->
+            prioritizeResolutionsForTarget(
+                supportedSizes = supportedSizes.map { it.width to it.height },
+                targetWidth = targetWidth,
+                targetHeight = targetHeight,
+            ).map { (w, h) -> Size(w, h) }
+        }
+        .build()
+
     private fun buildEncoderPreview(
         snapshot: BindSnapshot,
         fpsPlan: TargetFpsPlan?,
     ): Preview {
-        val resolutionSelector = ResolutionSelector.Builder()
-            .setResolutionStrategy(
-                ResolutionStrategy(
-                    Size(snapshot.width, snapshot.height),
-                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-                ),
-            )
-            .build()
+        val resolutionSelector = buildResolutionSelector(snapshot.width, snapshot.height)
 
         val encPreviewBuilder = Preview.Builder()
             .setResolutionSelector(resolutionSelector)
@@ -1877,15 +1892,11 @@ class CameraStreamManager(
         snapshot: BindSnapshot,
         fpsPlan: TargetFpsPlan?,
     ): Preview {
-        val previewTargetSize = Size(minOf(snapshot.width, 1280), minOf(snapshot.height, 720))
-        val uiResolutionSelector = ResolutionSelector.Builder()
-            .setResolutionStrategy(
-                ResolutionStrategy(
-                    previewTargetSize,
-                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-                ),
-            )
-            .build()
+        val (previewTargetWidth, previewTargetHeight) = computeUiPreviewTargetSize(
+            encoderWidth = snapshot.width,
+            encoderHeight = snapshot.height,
+        )
+        val uiResolutionSelector = buildResolutionSelector(previewTargetWidth, previewTargetHeight)
 
         val uiBuilder = Preview.Builder()
             .setResolutionSelector(uiResolutionSelector)
@@ -3047,6 +3058,116 @@ class CameraStreamManager(
             sameViewAlreadyAttached && uiPreviewBound -> PreviewSyncAction.NO_OP
             encoderPreviewBound -> PreviewSyncAction.REBIND_UI_ONLY
             else -> PreviewSyncAction.FULL_REBIND
+        }
+
+        private const val ASPECT_RATIO_MATCH_TOLERANCE = 0.02
+
+        /**
+         * Selects the CameraX [AspectRatioStrategy] matching the requested stream dimensions.
+         *
+         * CameraX defaults [ResolutionSelector.Builder] to 4:3 (`RATIO_4_3_FALLBACK_AUTO_STRATEGY`),
+         * which causes 16:9 requests (e.g. 1920x1080 or 3840x2160) to be forced into 4:3 sensor
+         * sizes (such as 1920x1440 or 4000x3000 on Samsung Galaxy devices) unless overridden.
+         */
+        internal fun selectAspectRatioStrategy(
+            targetWidth: Int,
+            targetHeight: Int,
+        ): AspectRatioStrategy {
+            if (targetWidth <= 0 || targetHeight <= 0) {
+                return AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+            }
+            val longSide = maxOf(targetWidth, targetHeight).toDouble()
+            val shortSide = minOf(targetWidth, targetHeight).toDouble()
+            val ratio = longSide / shortSide
+            val dist16x9 = abs(ratio - (16.0 / 9.0))
+            val dist4x3 = abs(ratio - (4.0 / 3.0))
+            return if (dist16x9 <= dist4x3) {
+                AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+            } else {
+                AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+            }
+        }
+
+        /**
+         * Caps the local UI preview target within `maxWidth x maxHeight` while preserving the
+         * encoder stream's aspect ratio so both CameraX Preview use cases negotiate the same ratio.
+         */
+        internal fun computeUiPreviewTargetSize(
+            encoderWidth: Int,
+            encoderHeight: Int,
+            maxWidth: Int = 1280,
+            maxHeight: Int = 720,
+        ): Pair<Int, Int> {
+            if (encoderWidth <= 0 || encoderHeight <= 0) {
+                return maxWidth to maxHeight
+            }
+            if (encoderWidth <= maxWidth && encoderHeight <= maxHeight) {
+                return encoderWidth to encoderHeight
+            }
+            val scale = minOf(
+                maxWidth.toDouble() / encoderWidth.toDouble(),
+                maxHeight.toDouble() / encoderHeight.toDouble(),
+            )
+            val scaledW = ((encoderWidth * scale).roundToInt() and 1.inv()).coerceAtLeast(2)
+            val scaledH = ((encoderHeight * scale).roundToInt() and 1.inv()).coerceAtLeast(2)
+            return scaledW to scaledH
+        }
+
+        /**
+         * Orders CameraX candidate sizes so an exact `(targetWidth, targetHeight)` match is always
+         * selected first, followed by same-aspect-ratio sizes ordered closest-higher-then-lower,
+         * while retaining remaining candidates as fallback.
+         */
+        internal fun prioritizeResolutionsForTarget(
+            supportedSizes: List<Pair<Int, Int>>,
+            targetWidth: Int,
+            targetHeight: Int,
+        ): List<Pair<Int, Int>> {
+            if (supportedSizes.size <= 1 || targetWidth <= 0 || targetHeight <= 0) {
+                return supportedSizes
+            }
+            val targetArea = targetWidth.toLong() * targetHeight.toLong()
+            val targetRatio = maxOf(targetWidth, targetHeight).toDouble() /
+                minOf(targetWidth, targetHeight).toDouble()
+
+            val exact = mutableListOf<Pair<Int, Int>>()
+            val rotatedExact = mutableListOf<Pair<Int, Int>>()
+            val sameRatioHigher = mutableListOf<Pair<Int, Int>>()
+            val sameRatioLower = mutableListOf<Pair<Int, Int>>()
+            val other = mutableListOf<Pair<Int, Int>>()
+
+            for (size in supportedSizes) {
+                val (w, h) = size
+                if (w <= 0 || h <= 0) {
+                    other.add(size)
+                    continue
+                }
+                val sizeRatio = maxOf(w, h).toDouble() / minOf(w, h).toDouble()
+                when {
+                    w == targetWidth && h == targetHeight -> exact.add(size)
+                    w == targetHeight && h == targetWidth -> rotatedExact.add(size)
+                    abs(sizeRatio - targetRatio) <= ASPECT_RATIO_MATCH_TOLERANCE -> {
+                        val area = w.toLong() * h.toLong()
+                        if (area >= targetArea) {
+                            sameRatioHigher.add(size)
+                        } else {
+                            sameRatioLower.add(size)
+                        }
+                    }
+                    else -> other.add(size)
+                }
+            }
+
+            sameRatioHigher.sortBy { (w, h) -> (w.toLong() * h.toLong()) - targetArea }
+            sameRatioLower.sortBy { (w, h) -> targetArea - (w.toLong() * h.toLong()) }
+
+            return buildList(supportedSizes.size) {
+                addAll(exact)
+                addAll(rotatedExact)
+                addAll(sameRatioHigher)
+                addAll(sameRatioLower)
+                addAll(other)
+            }
         }
 
         internal fun decideDetachPreviewAction(
