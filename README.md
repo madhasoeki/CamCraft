@@ -168,7 +168,7 @@ camcraft-cli update
 ### In-App Updates
 - **Desktop GUI:** Checks GitHub Releases silently at startup and shows a non-intrusive top banner when a new version is available. AppImage and portable installs update in place with a **Restart Now** prompt; `.rpm` / `.deb` installs download and verify the package with `SHA256SUMS.txt`, launch your system installer, and display the exact terminal command if needed. You can also check manually under **Connect → App Version & Updates**.
 - **Desktop CLI:** Run `camcraft-cli update` (updates AppImage/portable binaries in place, or downloads and verifies the `.rpm`/`.deb` package and prints the install command).
-- **Android:** Checks GitHub Releases at startup (or tap the version badge e.g. `v0.2.0` in the top status card), verifies `SHA256SUMS.txt`, and opens the Android installer directly.
+- **Android:** Checks GitHub Releases at startup (or tap the version badge e.g. `v0.2.1` in the top status card), verifies `SHA256SUMS.txt`, and opens the Android installer directly.
 
 ---
 
@@ -194,11 +194,11 @@ Merging a Pull Request into `main` **never** publishes a release automatically. 
 
 - **Option A — Tag Push:**
   ```bash
-  git tag -a v0.2.0 -m "Release v0.2.0"
-  git push origin v0.2.0
+  git tag -a v0.2.1 -m "Release v0.2.1"
+  git push origin v0.2.1
   ```
 - **Option B — GitHub Actions UI:**
-  Go to **Actions → Release → Run workflow**, enter the SemVer tag (e.g. `v0.2.0`), and choose whether to mark it as draft/prerelease.
+  Go to **Actions → Release → Run workflow**, enter the SemVer tag (e.g. `v0.2.1`), and choose whether to mark it as draft/prerelease.
 
 #### Optional: Persistent Android Release Signing Secrets
 If you want release APKs signed with a persistent release keystore instead of the CI debug fallback key, add these four Repository Secrets:

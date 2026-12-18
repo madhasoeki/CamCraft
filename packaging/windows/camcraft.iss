@@ -1,6 +1,6 @@
 ; Inno Setup 6 script for CamCraft Windows Installer
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.0"
+  #define MyAppVersion "0.2.1"
 #endif
 #ifndef SourceDir
   #define SourceDir "..\..\desktop\target\release"

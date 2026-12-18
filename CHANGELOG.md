@@ -7,8 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-18
+
 ### Fixed
-- **Android: respect requested 16:9 aspect ratio in CameraX `ResolutionSelector` (`#29`).** Set explicit `AspectRatioStrategy` matching the target dimensions (instead of CameraX's 4:3 default) and added an exact-match-first `ResolutionFilter` to both the encoder and UI preview `ResolutionSelector`s, preventing devices such as Samsung Galaxy S20/S23/S26 from forcing `1920×1080` to `1920×1440` or `3840×2160` to `4000×3000`.
+- **Android: respect requested 16:9 aspect ratio in CameraX `ResolutionSelector` (`#29`, `#46`).** Set explicit `AspectRatioStrategy` matching the target dimensions (instead of CameraX's 4:3 default) and added an exact-match-first `ResolutionFilter` to both the encoder and UI preview `ResolutionSelector`s, preventing devices such as Samsung Galaxy S20/S23/S26 from forcing `1920×1080` to `1920×1440` or `3840×2160` to `4000×3000`.
 
 ## [0.2.0] - 2026-12-18
 
@@ -107,7 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Maintainer-controlled GitHub Release CD (manual `workflow_dispatch` or `vX.Y.Z` tag push) producing Fedora x86_64 tarballs, generic Linux x86_64 tarballs, signed/fallback Android APKs, and `SHA256SUMS.txt`.
   - Secret-configured AI PR Review Agent (`AI_API_ENDPOINT`, `AI_API_KEY`, `AI_MODEL`).
 
-[Unreleased]: https://github.com/madhasoeki/CamCraft/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/madhasoeki/CamCraft/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/madhasoeki/CamCraft/releases/tag/v0.2.1
 [0.2.0]: https://github.com/madhasoeki/CamCraft/releases/tag/v0.2.0
 [0.1.0]: https://github.com/madhasoeki/CamCraft/releases/tag/v0.1.0
 [0.0.3]: https://github.com/madhasoeki/CamCraft/releases/tag/v0.0.3

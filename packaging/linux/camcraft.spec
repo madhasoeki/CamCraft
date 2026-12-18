@@ -26,7 +26,7 @@
     end
   end
   if v == "" then
-    v = "0.2.0"
+    v = "0.2.1"
   end
   v = v:gsub("^[vV]", ""):gsub("-", "~")
   print(v)
@@ -136,6 +136,9 @@ gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || :
 %attr(0644,root,root) /usr/lib/udev/rules.d/70-camcraft-aoa.rules
 
 %changelog
+* Fri Dec 18 2026 ArtCraft <maintainers@artcraft.org> - 0.2.1-1
+- Fix Android CameraX ResolutionSelector aspect ratio forced to 4:3 on 16:9 targets (#29)
+
 * Fri Dec 18 2026 ArtCraft <maintainers@artcraft.org> - 0.2.0-1
 - Add native Windows desktop receiver, DirectShow virtual camera, WASAPI virtual mic, and Inno Setup installer; harden Android USB/Wi-Fi streaming and upgrade egui/eframe to 0.38
 
