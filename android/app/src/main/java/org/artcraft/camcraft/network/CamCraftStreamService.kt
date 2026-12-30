@@ -1031,6 +1031,7 @@ class CamCraftStreamService : Service() {
                 output = output,
                 address = clientIp,
                 setReadTimeoutMs = { socket.soTimeout = it },
+                shutdownOutput = { socket.shutdownOutput() },
                 close = { socket.close() },
             )
             val authorized = PairingGate(pairedDesktopStore(this), pairingPrompt)

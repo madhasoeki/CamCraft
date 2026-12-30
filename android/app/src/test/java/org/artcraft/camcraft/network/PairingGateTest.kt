@@ -122,6 +122,7 @@ class PairingGateTest {
                 output = socket.getOutputStream(),
                 address = "192.168.1.7",
                 setReadTimeoutMs = { socket.soTimeout = it },
+                shutdownOutput = { socket.shutdownOutput() },
                 close = { socket.close() },
             )
             val authorized = try {
@@ -317,6 +318,17 @@ class PairingGateTest {
     fun activeSessionIsReportedBeforeAnyChallenge() = runTest {
         val (pc, result) = connect(sessionActive = true)
         assertEquals(PairState.BUSY, pc.status())
+        assertNull(result.await())
+    }
+
+    @Test
+    fun refusalIsNotLostWhenThePcIsStillSending() = runTest {
+        val (pc, result) = connect(sessionActive = true)
+        repeat(20) { pc.send(CcftPacket.heartbeatPing(it.toLong())) }
+        assertEquals(PairState.BUSY, pc.status())
+        // A clean end of stream, not a reset, which would throw here.
+        assertEquals(-1, pc.input.read())
+        pc.close()
         assertNull(result.await())
     }
 

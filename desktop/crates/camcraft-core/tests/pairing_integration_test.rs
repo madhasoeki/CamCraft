@@ -241,7 +241,7 @@ async fn session_data_before_approval_is_a_violation() {
 
 #[tokio::test]
 async fn busy_phone_is_retried_with_the_same_identity() {
-    let (_pc, listener) = Pc::start("retry").await;
+    let (mut pc, listener) = Pc::start("retry").await;
     let mut phone = Phone::accept(&listener).await;
     phone.send_status(PairState::Busy).await;
 
@@ -249,6 +249,9 @@ async fn busy_phone_is_retried_with_the_same_identity() {
     let first = phone.challenge().await;
     phone.send_status(PairState::Approved).await;
     phone.open_session().await;
+    // Closing earlier could reset the connection and lose the approval on Windows.
+    pc.wait_for(|e| matches!(e, ClientEvent::VideoConfig { .. }).then_some(()))
+        .await;
     drop(phone);
 
     // An approved session that drops reconnects on its own and keeps its key.

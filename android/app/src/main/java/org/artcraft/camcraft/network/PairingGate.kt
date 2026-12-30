@@ -77,6 +77,7 @@ class PairingGate(
         val output: OutputStream,
         val address: String,
         val setReadTimeoutMs: (Int) -> Unit,
+        val shutdownOutput: () -> Unit,
         val close: () -> Unit,
     )
 
@@ -86,7 +87,33 @@ class PairingGate(
      *
      * @throws IOException if the connection fails or the peer breaks the framing rules.
      */
-    suspend fun authorize(transport: Transport, isSessionActive: () -> Boolean): AuthorizedDesktop? {
+    suspend fun authorize(transport: Transport, isSessionActive: () -> Boolean): AuthorizedDesktop? =
+        runHandshake(transport, isSessionActive) ?: run {
+            drainRefusedPeer(transport)
+            null
+        }
+
+    /**
+     * Reads what the refused peer still sends until it hangs up. Closing with unread data resets the
+     * connection, and Windows then discards the PAIR_STATUS that explains the refusal.
+     */
+    private suspend fun drainRefusedPeer(transport: Transport) {
+        try {
+            transport.shutdownOutput()
+            transport.setReadTimeoutMs(DRAIN_TIMEOUT_MS)
+            closingAfter(DRAIN_TIMEOUT_MS.toLong(), transport) {
+                val discarded = ByteArray(1024)
+                while (transport.input.read(discarded) >= 0) Unit
+            }
+        } catch (_: IOException) {
+            // The peer is gone or took too long; the caller closes the connection either way.
+        }
+    }
+
+    private suspend fun runHandshake(
+        transport: Transport,
+        isSessionActive: () -> Boolean,
+    ): AuthorizedDesktop? {
         if (isSessionActive()) {
             transport.sendStatus(PairState.BUSY)
             return null
@@ -225,6 +252,7 @@ class PairingGate(
 
     companion object {
         private const val DECISION_POLL_MS = 200
+        private const val DRAIN_TIMEOUT_MS = 1_000
         private const val CLOSE_GRACE_MS = 2_000L
         private const val MAX_CLIENT_NAME_CHARS = 64
 
