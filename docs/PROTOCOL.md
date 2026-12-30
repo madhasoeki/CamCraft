@@ -263,7 +263,11 @@ Android                                   PC
 pesan = "CCFT-PAIR-v1\0" || nonce || public_key
 kode  = u32_be(SHA-256("CCFT-PAIR-CODE-v1\0" || nonce || public_key)[0..4]) mod 10000   (4 digit, diawali nol)
 ```
-PC dan HP menampilkan kode yang sama agar pengguna yakin sedang menyetujui PC yang benar. Vektor uji bersama ada di `pairing.rs` dan `PairingProtocolTest.kt`.
+PC dan HP menampilkan kode yang sama untuk membantu pengguna mengenali PC yang sedang meminta izin, misalnya saat dua PC meminta bersamaan. Kode ini **belum** membuktikan bahwa PC tersebut yang benar terhadap penyerang aktif di LAN: `nonce` terlihat sebelum kunci PC dikunci, sehingga penyerang dapat mencoba banyak kunci (rata-rata sekitar 10.000 percobaan) sampai kodenya sama, lalu mengirim `PAIR_RESPONSE` lebih dulu.
+
+**Syarat sebelum pairing diwajibkan:** kunci PC harus terikat **sebelum** HP mengungkap `nonce`. Caranya, PC lebih dulu mengirim komitmen (hash) atas kunci publik **dan** nonce acak miliknya, baru membukanya setelah menerima `nonce` HP; kode lalu dihitung dari kedua nonce dan kunci. Komitmen atas kunci saja tidak cukup, karena perantara masih dapat memilih `nonce` yang ia teruskan ke PC. Perubahan ini akan mengubah urutan pesan §6.2, payload §6.3, dan rumus kode di atas.
+
+Vektor uji bersama ada di `pairing.rs` dan `PairingProtocolTest.kt`.
 
 ### 6.5 Aturan Wajib
 1. Sebelum `approved`, Android hanya boleh mengirim `PAIR_CHALLENGE`, `PAIR_STATUS`, dan heartbeat. Info perangkat, video, dan audio dilarang.
@@ -275,4 +279,4 @@ PC dan HP menampilkan kode yang sama agar pengguna yakin sedang menyetujui PC ya
 7. Setelah `denied`, `expired`, atau `invalid`, desktop tidak menyambung ulang otomatis.
 
 ### 6.6 Batasan Keamanan
-Pairing mencegah perangkat lain di jaringan membuka sesi sendiri. Pairing **tidak** mengenkripsi video, audio, atau kontrol, tidak membuktikan identitas HP kepada PC, dan tidak melindungi dari penyerang aktif yang dapat membelokkan lalu lintas di antara keduanya.
+Setelah diwajibkan, pairing mencegah perangkat lain di jaringan membuka sesi tanpa persetujuan pengguna. Selama pengikatan kunci di §6.4 belum ada, kode yang cocok **tidak** menjamin bahwa kunci yang disetujui milik PC pengguna: penyerang aktif di LAN dapat membuat kode yang sama. Pairing **tidak** mengenkripsi video, audio, atau kontrol, tidak membuktikan identitas HP kepada PC, dan tidak melindungi dari penyerang aktif yang dapat membelokkan lalu lintas di antara keduanya.
