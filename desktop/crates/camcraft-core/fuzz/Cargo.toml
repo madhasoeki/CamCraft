@@ -1,0 +1,32 @@
+[package]
+name = "camcraft-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+bytes = "1"
+camcraft-core = { path = ".." }
+camcraft-protocol = { path = "../../camcraft-protocol" }
+libfuzzer-sys = "0.4"
+
+# Kept out of the main workspace so stable builds and CI never compile it.
+[workspace]
+
+[[bin]]
+name = "packet"
+path = "fuzz_targets/packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "discovery"
+path = "fuzz_targets/discovery.rs"
+test = false
+doc = false
+bench = false

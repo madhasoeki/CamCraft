@@ -159,7 +159,7 @@ Menggunakan representasi *tagged enum* (`"cmd"`):
 ```
 
 Daftar lengkap varian `"cmd"` yang wajib didukung:
-1. **`ConfigureStream`**: Mengubah `camera_id`, `width`, `height`, `fps`, `bitrate_kbps`. (Memicu re-inisialisasi `MediaCodec` dan pengiriman paket `VIDEO_CONFIG (0x01)` baru).
+1. **`ConfigureStream`**: Mengubah `camera_id`, `width`, `height`, `fps`, `bitrate_kbps`. (Memicu re-inisialisasi `MediaCodec` dan pengiriman paket `VIDEO_CONFIG (0x01)` baru). Batas nilai: `width` dan `height` 16–8192, `fps` 1–240, `bitrate_kbps` 100–200000. Di luar itu Android membalas `CONTROL_ACK` dengan `ok: false` dan mempertahankan konfigurasi yang sedang berjalan.
 2. **`SetCameraParams`**: Mengubah parameter instan tanpa merestart encoder:
    ```json
    {

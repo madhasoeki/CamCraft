@@ -1545,6 +1545,15 @@ class CamCraftStreamService : Service() {
 
             when (cmd) {
                 is ControlCmd.ConfigureStream -> {
+                    val rejection = configureStreamRejection(cmd)
+                    if (rejection != null) {
+                        controlCoordinator.enqueueAckIfSessionOwned(
+                            expectedSessionId = sessionHandle.sessionId,
+                        ) { cur ->
+                            ControlAck(ok = false, error = rejection, activeState = cur)
+                        }
+                        return true
+                    }
                     val cameras = _serviceState.value.cameras.ifEmpty {
                         CameraEnumerator.enumerateCameras(this)
                     }
@@ -1908,6 +1917,11 @@ class CamCraftStreamService : Service() {
         private const val CLIENT_READ_TIMEOUT_MS = 10_000
         private const val WIFI_SEND_BUFFER_BYTES = 128 * 1024
         internal const val CONTROL_ACK_QUEUE_CAPACITY = 64
+
+        /** Limits for `ConfigureStream` (`docs/PROTOCOL.md` §5.2). */
+        private val STREAM_DIMENSION_RANGE = 16..8192
+        private val STREAM_FPS_RANGE = 1..240
+        private val STREAM_BITRATE_KBPS_RANGE = 100..200_000
         internal const val WRITE_STALL_TIMEOUT_MS = 2_500L
         private const val WRITE_WATCHDOG_POLL_MS = 500L
         internal const val USB_RETIRE_WAIT_TIMEOUT_MS = 2_000L
@@ -2821,6 +2835,18 @@ class CamCraftStreamService : Service() {
                 focusDistance = clampedFocusDistance,
                 torchOn = torchAllowed,
             )
+        }
+
+        /**
+         * Returns why [cmd] can never be encoded, or null if it is plausible. Checked before the state
+         * is committed, because committed values also start the encoder of every later session.
+         */
+        internal fun configureStreamRejection(cmd: ControlCmd.ConfigureStream): String? = when {
+            cmd.width !in STREAM_DIMENSION_RANGE || cmd.height !in STREAM_DIMENSION_RANGE ->
+                "Invalid resolution ${cmd.width}x${cmd.height}"
+            cmd.fps !in STREAM_FPS_RANGE -> "Invalid fps ${cmd.fps}"
+            cmd.bitrateKbps !in STREAM_BITRATE_KBPS_RANGE -> "Invalid bitrate_kbps ${cmd.bitrateKbps}"
+            else -> null
         }
 
         internal fun applyConfigureStreamPatch(

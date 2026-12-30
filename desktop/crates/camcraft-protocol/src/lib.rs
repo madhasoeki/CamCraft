@@ -1341,4 +1341,41 @@ mod tests {
         assert_eq!(decoded_frame.payload.as_ref(), pcm_bytes.as_slice());
         assert!(buf.is_empty());
     }
+
+    #[test]
+    fn payload_length_limit_is_exact() {
+        let header = |len| PacketHeader::new(PacketType::VideoFrame, FrameFlags::NONE, 0, len);
+        assert!(PacketHeader::from_bytes(&header(MAX_PAYLOAD_LEN).to_bytes()).is_ok());
+        for len in [MAX_PAYLOAD_LEN + 1, i32::MAX as u32 + 1, u32::MAX] {
+            assert!(matches!(
+                PacketHeader::from_bytes(&header(len).to_bytes()),
+                Err(ProtocolError::PayloadTooLarge(actual)) if actual == len
+            ));
+        }
+    }
+
+    #[test]
+    fn packets_survive_any_tcp_split() {
+        let mut stream = BytesMut::new();
+        let expected = [
+            Packet::video_frame(FLAG_KEYFRAME, 1, Bytes::from_static(b"frame")),
+            Packet::heartbeat_ping(2),
+            Packet::control_cmd(3, &ControlCmd::RequestKeyframe).unwrap(),
+        ];
+        for packet in &expected {
+            packet.encode(&mut stream);
+        }
+        for chunk_len in 1..=stream.len() {
+            let mut buffer = BytesMut::new();
+            let mut decoded = Vec::new();
+            for chunk in stream.chunks(chunk_len) {
+                buffer.extend_from_slice(chunk);
+                while let Some(packet) = Packet::decode(&mut buffer).unwrap() {
+                    decoded.push(packet);
+                }
+            }
+            assert_eq!(decoded, expected, "chunk_len={chunk_len}");
+            assert!(buffer.is_empty());
+        }
+    }
 }

@@ -3715,4 +3715,31 @@ class CamCraftStreamServiceTest {
 
     @Suppress("DEPRECATION")
     private fun compatThreadId(thread: Thread): Long = thread.id
+
+    @Test
+    fun configureStreamRejectsOnlyValuesOutsideProtocolLimits() {
+        val valid = ControlCmd.ConfigureStream("0", 1920, 1080, 60, 12_000)
+        val accepted = listOf(
+            valid,
+            valid.copy(width = 16, height = 16, fps = 1, bitrateKbps = 100),
+            valid.copy(width = 8192, height = 8192, fps = 240, bitrateKbps = 200_000),
+        )
+        accepted.forEach { assertNull("$it", CamCraftStreamService.configureStreamRejection(it)) }
+
+        val rejected = listOf(0, -1, Int.MIN_VALUE, Int.MAX_VALUE).flatMap { bad ->
+            listOf(
+                valid.copy(width = bad),
+                valid.copy(height = bad),
+                valid.copy(fps = bad),
+                valid.copy(bitrateKbps = bad),
+            )
+        } + listOf(
+            valid.copy(width = 15),
+            valid.copy(height = 8193),
+            valid.copy(fps = 241),
+            valid.copy(bitrateKbps = 99),
+            valid.copy(bitrateKbps = 200_001),
+        )
+        rejected.forEach { assertNotNull("$it", CamCraftStreamService.configureStreamRejection(it)) }
+    }
 }
