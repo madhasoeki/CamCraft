@@ -61,6 +61,10 @@ Agar selaras dengan batas *alignment* 4-byte, ukuran header ditetapkan tepat **2
 | `0x10` | `CONTROL_HELLO` | Dua Arah | UTF-8 JSON | Dikirim saat koneksi TCP pertama kali terbentuk untuk bertukar kemampuan perangkat (`DeviceCapabilities`). |
 | `0x11` | `CONTROL_CMD` | PC -> Android (atau sebaliknya) | UTF-8 JSON | Perintah kontrol kamera secara real-time (ganti lensa, resolusi, FPS, zoom, EV, torch, mute). |
 | `0x12` | `CONTROL_ACK` | Android -> PC | UTF-8 JSON | Konfirmasi status terbaru kamera setelah menjalankan `CONTROL_CMD`. |
+| `0x20` | `PAIR_CHALLENGE` | Android -> PC | UTF-8 JSON | Komitmen (hash) atas nonce HP di awal sesi Wi-Fi (lihat §6). |
+| `0x21` | `PAIR_RESPONSE` | PC -> Android | UTF-8 JSON | Kunci publik, nonce PC, dan tanda tangan atas tantangan (lihat §6). |
+| `0x22` | `PAIR_REVEAL` | Android -> PC | UTF-8 JSON | Membuka nonce HP; persetujuan pengguna sedang ditunggu (lihat §6). |
+| `0x23` | `PAIR_STATUS` | Android -> PC | UTF-8 JSON | Hasil: disetujui, ditolak, atau gagal (lihat §6). |
 | `0xFE` | `HEARTBEAT_PING` | Dua Arah | Kosong (`payload_len = 0`) | Dikirim setiap 1.000 ms jika tidak ada lalu lintas kontrol untuk mendeteksi putusnya koneksi. |
 | `0xFF` | `HEARTBEAT_PONG` | Dua Arah | Kosong (`payload_len = 0`) | Balasan langsung terhadap `HEARTBEAT_PING` dengan menyalin `pts_us` dari ping (digunakan untuk menghitung *Round-Trip Time / Latency*). |
 
@@ -215,3 +219,70 @@ Daftar lengkap varian `"cmd"` yang wajib didukung:
   }
 }
 ```
+
+---
+
+## 6. Pairing Wi-Fi (`0x20`–`0x23`)
+
+> **Status implementasi:** format pesan dan fungsi kriptografi sudah tersedia di Rust dan Kotlin. Server Android **belum** mewajibkan pairing dan desktop belum menjawab tantangan; keduanya menyusul bersama antarmuka persetujuan.
+
+Setiap PC memiliki satu pasangan kunci ECDSA P-256 permanen. Pengguna menyetujui PC satu kali di HP, lalu HP menyimpan kunci publiknya. Koneksi berikutnya dari kunci yang sama diterima otomatis. Kunci privat tidak pernah dikirim.
+
+### 6.1 Kapan Berlaku
+- **Wajib** untuk koneksi yang masuk ke server TCP dari alamat selain *loopback* (Wi-Fi LAN).
+- **Tidak berlaku** untuk USB AOA dan `adb forward` (*loopback*): sesi langsung dimulai dengan `CONTROL_HELLO`.
+- Desktop yang menerima `CONTROL_HELLO` tanpa `PAIR_CHALLENGE` melanjutkan seperti biasa, sehingga tetap kompatibel dengan aplikasi Android lama. Desktop lama tidak mengenal `0x20` dan tidak dapat terhubung lewat Wi-Fi ke Android yang mewajibkan pairing.
+
+### 6.2 Urutan Pesan
+```text
+Android                                   PC
+   | -- PAIR_CHALLENGE (komitmen) -------> |
+   | <- PAIR_RESPONSE (kunci, nonce PC) -- |
+   | -- PAIR_REVEAL (nonce HP) ----------> |  hanya jika kunci belum dikenal
+   |    (kode tampil, pengguna Izinkan)    |
+   | -- PAIR_STATUS "approved" ----------> |
+   | -- CONTROL_HELLO, lalu media -------> |
+```
+
+### 6.3 Payload
+`PAIR_CHALLENGE`: `commitment` adalah SHA-256 (§6.4) atas `nonce` HP, yaitu 32 byte dari CSPRNG yang **baru untuk setiap koneksi** dan dirahasiakan sampai `PAIR_REVEAL`.
+```json
+{ "pairing_version": 1, "commitment": "<64 digit hex>" }
+```
+`PAIR_RESPONSE`: `public_key` adalah titik P-256 SEC1 tanpa kompresi (65 byte, diawali `04`); `client_nonce` adalah 32 byte dari CSPRNG PC, baru untuk setiap koneksi; `signature` adalah ECDSA-SHA256 dalam ASN.1 DER.
+```json
+{ "client_name": "fedora", "public_key": "<130 digit hex>", "client_nonce": "<64 digit hex>", "signature": "<hex>" }
+```
+`PAIR_REVEAL`: `nonce` HP yang dikomitmenkan. Pesan ini juga berarti HP sedang menunggu persetujuan pengguna.
+```json
+{ "nonce": "<64 digit hex>" }
+```
+`PAIR_STATUS`: `state` bernilai `approved`, `denied`, `expired`, `busy`, atau `invalid`. Nilai yang tidak dikenal **tidak boleh** dianggap sebagai persetujuan.
+```json
+{ "state": "approved" }
+```
+
+### 6.4 Data yang Ditandatangani dan Kode 4 Digit
+`||` berarti penggabungan byte; `\0` adalah satu byte nol.
+```text
+commitment = SHA-256("CCFT-PAIR-COMMIT-v1\0" || nonce)
+pesan      = "CCFT-PAIR-v1\0" || commitment || client_nonce || public_key
+kode       = u32_be(SHA-256("CCFT-PAIR-CODE-v1\0" || nonce || client_nonce || public_key)[0..4]) mod 10000   (4 digit, diawali nol)
+```
+PC dan HP menampilkan kode yang sama agar pengguna yakin sedang menyetujui PC yang benar. Urutannya penting: HP terikat pada `nonce` lewat `commitment` sebelum melihat `client_nonce`, dan PC terikat pada kunci serta `client_nonce` sebelum melihat `nonce`. Karena itu tidak ada pihak, termasuk perantara, yang dapat memilih nilai setelah mengetahui kode yang dihasilkan.
+
+Vektor uji bersama ada di `pairing.rs` dan `PairingProtocolTest.kt`.
+
+### 6.5 Aturan Wajib
+1. Sebelum `approved`, Android hanya boleh mengirim `PAIR_CHALLENGE`, `PAIR_REVEAL`, `PAIR_STATUS`, dan heartbeat. Info perangkat, video, dan audio dilarang.
+2. Sebelum `approved`, Android hanya menerima `PAIR_RESPONSE` (satu kali) dan heartbeat, dengan payload maksimum **4.096 byte**. Paket lain menutup koneksi.
+3. Android memverifikasi tanda tangan **sebelum** menampilkan permintaan persetujuan atau mencocokkan kunci tersimpan. Jika gagal: `invalid`, lalu koneksi ditutup.
+4. Batas waktu: 10 detik untuk `PAIR_RESPONSE`, 60 detik untuk persetujuan pengguna (`expired`).
+5. Hanya satu permintaan persetujuan yang boleh aktif. Permintaan lain mendapat `busy`.
+6. `client_name` tidak tepercaya: buang karakter kontrol dan batasi 64 karakter sebelum ditampilkan.
+7. Setelah `denied`, `expired`, atau `invalid`, desktop tidak menyambung ulang otomatis. Hal yang sama berlaku jika koneksi putus setelah `PAIR_RESPONSE` dikirim dan sebelum `approved`; tanpa aturan ini penyerang dapat mengulang diam-diam sampai kodenya cocok.
+8. Android mengirim `PAIR_REVEAL` hanya setelah `PAIR_RESPONSE` lolos verifikasi, dan **bersamaan** dengan menampilkan permintaan persetujuan. Kunci dan `client_nonce` tidak boleh berubah setelahnya. Untuk kunci tersimpan, `PAIR_REVEAL` tidak dikirim.
+9. Desktop memeriksa bahwa `nonce` di `PAIR_REVEAL` cocok dengan `commitment` **sebelum** menampilkan kode. Jika tidak cocok, atau `PAIR_REVEAL` datang lebih dari sekali, koneksi ditutup tanpa menampilkan kode.
+
+### 6.6 Batasan Keamanan
+Setelah diwajibkan, pairing mencegah perangkat lain di jaringan membuka sesi tanpa persetujuan pengguna. Perlindungan saat menyetujui bergantung pada pengguna yang benar-benar mencocokkan kode; penyerang aktif masih berpeluang 1 banding 10.000 per percobaan. Pairing **tidak** mengenkripsi video, audio, atau kontrol, tidak membuktikan identitas HP kepada PC, dan tidak melindungi dari penyerang aktif yang dapat membelokkan lalu lintas di antara keduanya.

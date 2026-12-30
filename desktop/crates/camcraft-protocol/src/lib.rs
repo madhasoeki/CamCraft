@@ -3,6 +3,10 @@
 //! Defined in `docs/PROTOCOL.md` as the single source of truth for communication
 //! between Android sender (`org.artcraft.camcraft.protocol`) and desktop receiver.
 
+mod pairing;
+
+pub use pairing::*;
+
 use bytes::{BufMut, Bytes, BytesMut};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -85,6 +89,10 @@ pub enum PacketType {
     ControlHello = 0x10,
     ControlCmd = 0x11,
     ControlAck = 0x12,
+    PairChallenge = 0x20,
+    PairResponse = 0x21,
+    PairReveal = 0x22,
+    PairStatus = 0x23,
     HeartbeatPing = 0xFE,
     HeartbeatPong = 0xFF,
 }
@@ -117,6 +125,10 @@ impl TryFrom<u8> for PacketType {
             0x10 => Ok(Self::ControlHello),
             0x11 => Ok(Self::ControlCmd),
             0x12 => Ok(Self::ControlAck),
+            0x20 => Ok(Self::PairChallenge),
+            0x21 => Ok(Self::PairResponse),
+            0x22 => Ok(Self::PairReveal),
+            0x23 => Ok(Self::PairStatus),
             0xFE => Ok(Self::HeartbeatPing),
             0xFF => Ok(Self::HeartbeatPong),
             other => Err(ProtocolError::UnknownPacketType(other)),
@@ -855,6 +867,10 @@ mod tests {
             (PacketType::ControlHello, 0x10),
             (PacketType::ControlCmd, 0x11),
             (PacketType::ControlAck, 0x12),
+            (PacketType::PairChallenge, 0x20),
+            (PacketType::PairResponse, 0x21),
+            (PacketType::PairReveal, 0x22),
+            (PacketType::PairStatus, 0x23),
             (PacketType::HeartbeatPing, 0xFE),
             (PacketType::HeartbeatPong, 0xFF),
         ];

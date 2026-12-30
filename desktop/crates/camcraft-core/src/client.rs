@@ -773,6 +773,15 @@ where
                     PacketType::ControlCmd => {
                         warn!("Received unexpected CONTROL_CMD from sender peer");
                     }
+                    PacketType::PairChallenge
+                    | PacketType::PairResponse
+                    | PacketType::PairReveal
+                    | PacketType::PairStatus => {
+                        warn!(
+                            packet_type = ?packet.header.packet_type,
+                            "Received pairing packet, but this version does not support Wi-Fi pairing"
+                        );
+                    }
                 }
             }
         }

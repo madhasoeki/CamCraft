@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Wi-Fi pairing protocol (groundwork).** Defined the `PAIR_CHALLENGE`, `PAIR_RESPONSE`, `PAIR_REVEAL` and `PAIR_STATUS` packets, their signature checks and a 4-digit code that cannot be steered by either side in Rust and Kotlin (`docs/PROTOCOL.md` §6). Pairing is not enforced yet.
+
 ### Changed
 - **Android releases now require a permanent signing key.** The Release workflow stops before tagging when the signing secrets are missing or invalid, and rejects a debug-signed APK. Releases up to `v0.2.1` were each signed with a different temporary debug key, so Android refuses to update between them. **Uninstall the app once before installing the next release;** later updates install normally.
 - **CI:** Pull requests now also build the minified (R8) Android release APK.
