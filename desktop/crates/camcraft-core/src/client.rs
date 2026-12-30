@@ -775,6 +775,7 @@ where
                     }
                     PacketType::PairChallenge
                     | PacketType::PairResponse
+                    | PacketType::PairReveal
                     | PacketType::PairStatus => {
                         warn!(
                             packet_type = ?packet.header.packet_type,

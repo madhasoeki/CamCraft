@@ -16,7 +16,8 @@ enum class PacketType(val id: Byte) {
     CONTROL_ACK(0x12.toByte()),
     PAIR_CHALLENGE(0x20.toByte()),
     PAIR_RESPONSE(0x21.toByte()),
-    PAIR_STATUS(0x22.toByte()),
+    PAIR_REVEAL(0x22.toByte()),
+    PAIR_STATUS(0x23.toByte()),
     HEARTBEAT_PING(0xFE.toByte()),
     HEARTBEAT_PONG(0xFF.toByte());
 
@@ -34,7 +35,8 @@ enum class PacketType(val id: Byte) {
             0x12 -> CONTROL_ACK
             0x20 -> PAIR_CHALLENGE
             0x21 -> PAIR_RESPONSE
-            0x22 -> PAIR_STATUS
+            0x22 -> PAIR_REVEAL
+            0x23 -> PAIR_STATUS
             0xFE -> HEARTBEAT_PING
             0xFF -> HEARTBEAT_PONG
             else -> throw CcftProtocolException.UnknownPacketType(raw)
