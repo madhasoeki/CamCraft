@@ -200,14 +200,26 @@ Merging a Pull Request into `main` **never** publishes a release automatically. 
 - **Option B — GitHub Actions UI:**
   Go to **Actions → Release → Run workflow**, enter the SemVer tag (e.g. `v0.2.1`), and choose whether to mark it as draft/prerelease.
 
-#### Optional: Persistent Android Release Signing Secrets
-If you want release APKs signed with a persistent release keystore instead of the CI debug fallback key, add these four Repository Secrets:
+#### Required: Android Release Signing Secrets
+Android only installs an update signed with the same key as the installed app, so every release must use one permanent keystore. The Release workflow stops before creating a tag if any of the four secrets below is missing or does not match the keystore.
+
+Create the keystore **once**, outside the repository:
 
 ```bash
-keytool -genkeypair -v -keystore camcraft-release.jks -alias camcraft \
-  -keyalg RSA -keysize 2048 -validity 10000
-base64 -w 0 camcraft-release.jks
+keytool -genkeypair -v -keystore ~/camcraft-release.jks -alias camcraft \
+  -keyalg RSA -keysize 4096 -validity 10000
 ```
+
+Then store the secrets (`gh` prompts for the passwords, so they stay out of your shell history). `keytool` creates a PKCS12 keystore, so the key password is the same as the keystore password:
+
+```bash
+base64 -w 0 ~/camcraft-release.jks | gh secret set ANDROID_KEYSTORE_BASE64
+gh secret set ANDROID_KEY_ALIAS --body camcraft
+gh secret set ANDROID_KEYSTORE_PASSWORD
+gh secret set ANDROID_KEY_PASSWORD
+```
+
+> **Back up the keystore file and its password somewhere safe.** GitHub secrets cannot be read back. If the key is lost, every user has to uninstall the app before installing the next release.
 
 | Secret Name | Value |
 | :--- | :--- |

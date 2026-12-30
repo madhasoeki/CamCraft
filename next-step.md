@@ -154,7 +154,7 @@ Menutup GitHub Issue **`#28` (`[Feature]: Stereo audio`)** dan melengkapi **PLAN
 - [x] **4a. Bump Versi & Changelog `v0.1.0`:**
   - Memperbarui versi default ke `0.1.0` (Android `versionCode = 100`) pada [desktop/Cargo.toml](desktop/Cargo.toml), `desktop/Cargo.lock`, [android/app/build.gradle.kts](android/app/build.gradle.kts), dan [CHANGELOG.md](CHANGELOG.md).
 - [ ] **4b. Tindakan Maintainer — Signing & Publikasi Tag `v0.1.0`:**
-  - *(Opsional disarankan)* Konfigurasikan repository secrets Android release signing (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) agar `.github/workflows/release.yml` tidak memakai debug fallback key.
+  - **(Wajib)** Konfigurasikan repository secrets Android release signing (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) sesuai panduan di [README.md](README.md). `.github/workflows/release.yml` menolak rilis tanpa secrets ini.
   - Uji checklist perangkat fisik pada sub-bab 4.1 & 4.4 di mesin Fedora + Android target, lalu buat dan push tag `v0.1.0` (atau jalankan workflow **Actions → Release**) untuk menerbitkan GitHub Release resmi.
 
 ---
