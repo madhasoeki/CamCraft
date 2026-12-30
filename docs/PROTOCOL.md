@@ -61,6 +61,9 @@ Agar selaras dengan batas *alignment* 4-byte, ukuran header ditetapkan tepat **2
 | `0x10` | `CONTROL_HELLO` | Dua Arah | UTF-8 JSON | Dikirim saat koneksi TCP pertama kali terbentuk untuk bertukar kemampuan perangkat (`DeviceCapabilities`). |
 | `0x11` | `CONTROL_CMD` | PC -> Android (atau sebaliknya) | UTF-8 JSON | Perintah kontrol kamera secara real-time (ganti lensa, resolusi, FPS, zoom, EV, torch, mute). |
 | `0x12` | `CONTROL_ACK` | Android -> PC | UTF-8 JSON | Konfirmasi status terbaru kamera setelah menjalankan `CONTROL_CMD`. |
+| `0x20` | `PAIR_CHALLENGE` | Android -> PC | UTF-8 JSON | Tantangan acak di awal sesi Wi-Fi (lihat §6). |
+| `0x21` | `PAIR_RESPONSE` | PC -> Android | UTF-8 JSON | Identitas PC dan tanda tangan atas tantangan (lihat §6). |
+| `0x22` | `PAIR_STATUS` | Android -> PC | UTF-8 JSON | Status persetujuan: menunggu, disetujui, atau ditolak (lihat §6). |
 | `0xFE` | `HEARTBEAT_PING` | Dua Arah | Kosong (`payload_len = 0`) | Dikirim setiap 1.000 ms jika tidak ada lalu lintas kontrol untuk mendeteksi putusnya koneksi. |
 | `0xFF` | `HEARTBEAT_PONG` | Dua Arah | Kosong (`payload_len = 0`) | Balasan langsung terhadap `HEARTBEAT_PING` dengan menyalin `pts_us` dari ping (digunakan untuk menghitung *Round-Trip Time / Latency*). |
 
@@ -215,3 +218,61 @@ Daftar lengkap varian `"cmd"` yang wajib didukung:
   }
 }
 ```
+
+---
+
+## 6. Pairing Wi-Fi (`0x20`, `0x21`, `0x22`)
+
+> **Status implementasi:** format pesan dan fungsi kriptografi sudah tersedia di Rust dan Kotlin. Server Android **belum** mewajibkan pairing dan desktop belum menjawab tantangan; keduanya menyusul bersama antarmuka persetujuan.
+
+Setiap PC memiliki satu pasangan kunci ECDSA P-256 permanen. Pengguna menyetujui PC satu kali di HP, lalu HP menyimpan kunci publiknya. Koneksi berikutnya dari kunci yang sama diterima otomatis. Kunci privat tidak pernah dikirim.
+
+### 6.1 Kapan Berlaku
+- **Wajib** untuk koneksi yang masuk ke server TCP dari alamat selain *loopback* (Wi-Fi LAN).
+- **Tidak berlaku** untuk USB AOA dan `adb forward` (*loopback*): sesi langsung dimulai dengan `CONTROL_HELLO`.
+- Desktop yang menerima `CONTROL_HELLO` tanpa `PAIR_CHALLENGE` melanjutkan seperti biasa, sehingga tetap kompatibel dengan aplikasi Android lama. Desktop lama tidak mengenal `0x20` dan tidak dapat terhubung lewat Wi-Fi ke Android yang mewajibkan pairing.
+
+### 6.2 Urutan Pesan
+```text
+Android                                   PC
+   | -- PAIR_CHALLENGE (nonce) ----------> |
+   | <- PAIR_RESPONSE (kunci, signature) - |
+   | -- PAIR_STATUS "pending" -----------> |  hanya jika kunci belum dikenal
+   |    (pengguna mengetuk Izinkan)        |
+   | -- PAIR_STATUS "approved" ----------> |
+   | -- CONTROL_HELLO, lalu media -------> |
+```
+
+### 6.3 Payload
+`PAIR_CHALLENGE`: `nonce` adalah 32 byte dari CSPRNG, **baru untuk setiap koneksi**.
+```json
+{ "pairing_version": 1, "nonce": "<64 digit hex>" }
+```
+`PAIR_RESPONSE`: `public_key` adalah titik P-256 SEC1 tanpa kompresi (65 byte, diawali `04`); `signature` adalah ECDSA-SHA256 dalam ASN.1 DER.
+```json
+{ "client_name": "fedora", "public_key": "<130 digit hex>", "signature": "<hex>" }
+```
+`PAIR_STATUS`: `state` bernilai `pending`, `approved`, `denied`, `expired`, `busy`, atau `invalid`. Nilai yang tidak dikenal **tidak boleh** dianggap sebagai persetujuan.
+```json
+{ "state": "pending" }
+```
+
+### 6.4 Data yang Ditandatangani dan Kode 4 Digit
+`||` berarti penggabungan byte; `\0` adalah satu byte nol.
+```text
+pesan = "CCFT-PAIR-v1\0" || nonce || public_key
+kode  = u32_be(SHA-256("CCFT-PAIR-CODE-v1\0" || nonce || public_key)[0..4]) mod 10000   (4 digit, diawali nol)
+```
+PC dan HP menampilkan kode yang sama agar pengguna yakin sedang menyetujui PC yang benar. Vektor uji bersama ada di `pairing.rs` dan `PairingProtocolTest.kt`.
+
+### 6.5 Aturan Wajib
+1. Sebelum `approved`, Android hanya boleh mengirim `PAIR_CHALLENGE`, `PAIR_STATUS`, dan heartbeat. Info perangkat, video, dan audio dilarang.
+2. Sebelum `approved`, Android hanya menerima `PAIR_RESPONSE` (satu kali) dan heartbeat, dengan payload maksimum **4.096 byte**. Paket lain menutup koneksi.
+3. Android memverifikasi tanda tangan **sebelum** menampilkan permintaan persetujuan atau mencocokkan kunci tersimpan. Jika gagal: `invalid`, lalu koneksi ditutup.
+4. Batas waktu: 10 detik untuk `PAIR_RESPONSE`, 60 detik untuk persetujuan pengguna (`expired`).
+5. Hanya satu permintaan persetujuan yang boleh aktif. Permintaan lain mendapat `busy`.
+6. `client_name` tidak tepercaya: buang karakter kontrol dan batasi 64 karakter sebelum ditampilkan.
+7. Setelah `denied`, `expired`, atau `invalid`, desktop tidak menyambung ulang otomatis.
+
+### 6.6 Batasan Keamanan
+Pairing mencegah perangkat lain di jaringan membuka sesi sendiri. Pairing **tidak** mengenkripsi video, audio, atau kontrol, tidak membuktikan identitas HP kepada PC, dan tidak melindungi dari penyerang aktif yang dapat membelokkan lalu lintas di antara keduanya.

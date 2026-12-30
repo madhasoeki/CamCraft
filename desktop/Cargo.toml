@@ -30,6 +30,7 @@ eframe = { version = "0.38", default-features = false, features = ["accesskit", 
 egui = "0.38"
 ffmpeg-next = { version = "9.1.0", default-features = false, features = ["codec", "format", "software-scaling"] }
 flate2 = "1.1"
+hex = { version = "0.4", features = ["serde"] }
 libc = "0.2"
 openh264 = "0.9"
 opus1 = "0.3"
