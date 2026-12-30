@@ -40,6 +40,38 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Runs before the tag is created: an APK signed with a per-runner debug key can
+      # never be updated in place, so a release without the permanent key must not start.
+      - name: Verify Android release signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          MISSING=()
+          [ -n "$KEYSTORE_B64" ] || MISSING+=(ANDROID_KEYSTORE_BASE64)
+          [ -n "$KEYSTORE_PASS" ] || MISSING+=(ANDROID_KEYSTORE_PASSWORD)
+          [ -n "$KEY_ALIAS" ] || MISSING+=(ANDROID_KEY_ALIAS)
+          [ -n "$KEY_PASS" ] || MISSING+=(ANDROID_KEY_PASSWORD)
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "::error::Missing repository secrets: ${MISSING[*]}. See 'Android Release Signing Secrets' in README.md."
+            exit 1
+          fi
+
+          KEYSTORE="$RUNNER_TEMP/release-check.keystore"
+          trap 'rm -f "$KEYSTORE"' EXIT
+          if ! printf '%s' "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE"; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 is not valid base64."
+            exit 1
+          fi
+          # Exporting a CSR needs the private key, so this checks both passwords and the alias.
+          if ! keytool -certreq -keystore "$KEYSTORE" -alias "$KEY_ALIAS" \
+            -storepass:env KEYSTORE_PASS -keypass:env KEY_PASS >/dev/null; then
+            echo "::error::The Android keystore cannot be opened with the configured alias and passwords."
+            exit 1
+          fi
+
       - name: Validate SemVer & prepare tag
         id: meta
         env:
@@ -348,8 +380,6 @@ jobs:
     name: Build Android Release APK
     runs-on: ubuntu-latest
     needs: prepare
-    outputs:
-      signing_mode: ${{ steps.signing.outputs.signing_mode }}
     steps:
       - name: Checkout tagged commit
         uses: actions/checkout@v7
@@ -369,23 +399,19 @@ jobs:
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
 
       - name: Configure Android signing credentials
-        id: signing
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
-            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
-            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
-            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
-            echo "signing_mode=release" >> "$GITHUB_OUTPUT"
-          else
-            echo "signing_mode=debug-fallback" >> "$GITHUB_OUTPUT"
-          fi
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          {
+            echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/release.keystore"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASS"
+          } >> "$GITHUB_ENV"
 
       - name: Build release APK
         working-directory: android
@@ -394,6 +420,16 @@ jobs:
           -PcamcraftVersionName=${{ needs.prepare.outputs.version }}
           -PcamcraftVersionCode=${{ needs.prepare.outputs.version_code }}
           -PcamcraftGithubRepo=${{ github.repository }}
+
+      - name: Verify APK is not debug-signed
+        run: |
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+          CERTS="$("$APKSIGNER" verify --print-certs android/app/build/outputs/apk/release/app-release.apk)"
+          echo "$CERTS"
+          if grep -q "CN=Android Debug" <<<"$CERTS"; then
+            echo "::error::Release APK is signed with a debug key."
+            exit 1
+          fi
 
       - name: Stage versioned APK
         run: |
@@ -470,7 +506,6 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
           DRAFT: ${{ needs.prepare.outputs.draft }}
-          SIGNING_MODE: ${{ needs.build-android.outputs.signing_mode }}
         run: |
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
           python3 - "$VERSION" "$NOTES_FILE" <<'PY'
@@ -514,10 +549,6 @@ jobs:
             echo "- **Fedora Desktop Tarball:** \`camcraft-desktop-fedora-x86_64.tar.gz\` (\`camcraft-gui\`, \`camcraft-cli\`, \`setup-fedora-dev.sh\`, \`70-camcraft-aoa.rules\`)"
             echo "- **Generic Linux Tarball:** \`camcraft-desktop-linux-x86_64.tar.gz\` (\`camcraft-gui\`, \`camcraft-cli\`, \`70-camcraft-aoa.rules\`)"
             echo "- **Checksums:** \`SHA256SUMS.txt\` (verified automatically by the in-app updater)"
-            if [ "$SIGNING_MODE" = "debug-fallback" ]; then
-              echo ""
-              echo "> **Note:** This APK was built with the fallback debug signing key because repository release keystore secrets were not configured."
-            fi
             echo ""
             echo "### SHA-256 Checksums"
             echo "\`\`\`text"

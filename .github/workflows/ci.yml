@@ -97,7 +97,7 @@ jobs:
         run: cargo build --release --locked -p camcraft-gui -p camcraft-cli -p camcraft-vcam-dshow -p camcraft-setup
 
   android:
-    name: Android (test, lint, debug APK)
+    name: Android (test, lint, debug & release APK)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -115,9 +115,9 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
 
-      - name: Run unit tests, lint, and debug APK build
+      - name: Run unit tests, lint, and debug & minified release APK builds
         working-directory: android
-        run: ./gradlew testDebugUnitTest lintDebug assembleDebug
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease
 
   pr-agent-tests:
     name: PR Agent Unit Tests
