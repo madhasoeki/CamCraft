@@ -7,7 +7,6 @@ authors.workspace = true
 description = "Core async networking, ADB tunneling, decoding, and virtual device sinks for CamCraft"
 
 [dependencies]
-anyhow.workspace = true
 bytes.workspace = true
 camcraft-protocol = { path = "../camcraft-protocol" }
 crossbeam-channel.workspace = true
