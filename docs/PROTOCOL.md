@@ -278,7 +278,7 @@ Vektor uji bersama ada di `pairing.rs` dan `PairingProtocolTest.kt`.
 2. Sebelum `approved`, Android hanya menerima `PAIR_RESPONSE` (satu kali) dan heartbeat, dengan payload maksimum **4.096 byte**. Paket lain menutup koneksi.
 3. Android memverifikasi tanda tangan **sebelum** menampilkan permintaan persetujuan atau mencocokkan kunci tersimpan. Jika gagal: `invalid`, lalu koneksi ditutup.
 4. Batas waktu: 10 detik untuk `PAIR_RESPONSE`, 60 detik untuk persetujuan pengguna (`expired`).
-5. Hanya satu permintaan persetujuan yang boleh aktif. Permintaan lain mendapat `busy`. Jika HP sedang dipakai sesi lain, Android mengirim `busy` **tanpa** `PAIR_CHALLENGE`; hanya dalam kasus ini desktop boleh mencoba lagi otomatis karena belum mengirim identitasnya.
+5. Hanya satu permintaan persetujuan yang boleh aktif. Permintaan lain mendapat `busy`, begitu juga PC yang baru disetujui jika PC lain lebih dulu memulai sesi; persetujuannya tetap tersimpan. Jika HP sedang dipakai sesi lain, Android mengirim `busy` **tanpa** `PAIR_CHALLENGE`; hanya dalam kasus ini desktop boleh mencoba lagi otomatis karena belum mengirim identitasnya.
 6. `client_name` tidak tepercaya: buang karakter kontrol dan batasi 64 karakter sebelum ditampilkan.
 7. Setelah `denied`, `expired`, atau `invalid`, desktop tidak menyambung ulang otomatis. Hal yang sama berlaku jika koneksi putus setelah `PAIR_RESPONSE` dikirim dan sebelum `approved`; tanpa aturan ini penyerang dapat mengulang diam-diam sampai kodenya cocok.
 8. Android mengirim `PAIR_REVEAL` hanya setelah `PAIR_RESPONSE` lolos verifikasi, dan **bersamaan** dengan menampilkan permintaan persetujuan. Kunci dan `client_nonce` tidak boleh berubah setelahnya. Untuk kunci tersimpan, `PAIR_REVEAL` tidak dikirim.

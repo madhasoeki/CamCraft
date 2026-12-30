@@ -85,10 +85,17 @@ class PairingGate(
      * Runs the handshake with blocking I/O; call it on an I/O dispatcher. Returns null when the peer
      * was refused, after which the caller closes the connection.
      *
+     * [reserveSession] claims the single streaming session just before the peer is told it is approved,
+     * so an approved PC never waits in silence. The caller releases it, also when this method throws.
+     *
      * @throws IOException if the connection fails or the peer breaks the framing rules.
      */
-    suspend fun authorize(transport: Transport, isSessionActive: () -> Boolean): AuthorizedDesktop? =
-        runHandshake(transport, isSessionActive) ?: run {
+    suspend fun authorize(
+        transport: Transport,
+        isSessionActive: () -> Boolean,
+        reserveSession: suspend () -> Boolean,
+    ): AuthorizedDesktop? =
+        runHandshake(transport, isSessionActive, reserveSession) ?: run {
             drainRefusedPeer(transport)
             null
         }
@@ -103,7 +110,7 @@ class PairingGate(
             transport.setReadTimeoutMs(DRAIN_TIMEOUT_MS)
             closingAfter(DRAIN_TIMEOUT_MS.toLong(), transport) {
                 val discarded = ByteArray(1024)
-                while (transport.input.read(discarded) >= 0) Unit
+                while (transport.input.read(discarded) >= 0) { /* discard */ }
             }
         } catch (_: IOException) {
             // The peer is gone or took too long; the caller closes the connection either way.
@@ -113,6 +120,7 @@ class PairingGate(
     private suspend fun runHandshake(
         transport: Transport,
         isSessionActive: () -> Boolean,
+        reserveSession: suspend () -> Boolean,
     ): AuthorizedDesktop? {
         if (isSessionActive()) {
             transport.sendStatus(PairState.BUSY)
@@ -166,6 +174,11 @@ class PairingGate(
             store.add(PairedDesktop(publicKey, request.clientName))
         }
 
+        // Another PC may have started streaming while the user was deciding.
+        if (!reserveSession()) {
+            transport.sendStatus(PairState.BUSY)
+            return null
+        }
         transport.sendStatus(PairState.APPROVED)
         return AuthorizedDesktop(publicKey, packets)
     }

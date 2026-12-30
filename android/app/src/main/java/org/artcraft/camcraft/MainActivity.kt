@@ -84,8 +84,10 @@ class MainActivity : ComponentActivity() {
 
             LifecycleStartEffect(Unit) {
                 isForeground = true
+                CamCraftStreamService.setAppVisible(true)
                 onStopOrDispose {
                     isForeground = false
+                    CamCraftStreamService.setAppVisible(false)
                     CamCraftStreamService.detachPreviewView()
                 }
             }

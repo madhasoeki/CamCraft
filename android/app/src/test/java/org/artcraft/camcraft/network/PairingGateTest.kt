@@ -111,6 +111,7 @@ class PairingGateTest {
         keys: KeyPair = newKeys(),
         gate: PairingGate = PairingGate(store, prompt),
         sessionActive: Boolean = false,
+        reserveSession: suspend () -> Boolean = { true },
     ): Pair<Pc, Deferred<AuthorizedDesktop?>> {
         val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
         val client = Socket(server.inetAddress, server.localPort).apply { soTimeout = 5_000 }
@@ -126,7 +127,7 @@ class PairingGateTest {
                 close = { socket.close() },
             )
             val authorized = try {
-                gate.authorize(transport) { sessionActive }
+                gate.authorize(transport, { sessionActive }, reserveSession)
             } catch (_: IOException) {
                 null
             }
@@ -155,6 +156,7 @@ class PairingGateTest {
         assertEquals(Pairing.code(nonce, pc.clientNonce, pc.publicKey), request.code)
 
         pc.send(CcftPacket.heartbeatPing(1))
+        assertEquals(PacketType.HEARTBEAT_PONG, CcftPacket.readPacket(pc.input).header.packetType)
         request.answer(true)
         assertEquals(PairState.APPROVED, pc.status())
         val authorized = result.await()!!
@@ -312,6 +314,23 @@ class PairingGateTest {
         assertTrue(prompt.request.value === request)
         request.answer(true)
         assertNotNull(firstResult.await())
+    }
+
+    @Test
+    fun approvedPcIsToldWhenAnotherPcTookTheSession() = runTest {
+        val keys = newKeys()
+        val (pc, result) = connect(keys, reserveSession = { false })
+        pc.respond()
+        pc.next()
+        shownRequest().answer(true)
+        assertEquals(PairState.BUSY, pc.status())
+        assertNull(result.await())
+
+        // The approval still counts, so the next attempt needs no prompt.
+        val (again, second) = connect(keys)
+        again.respond()
+        assertEquals(PairState.APPROVED, again.status())
+        assertNotNull(second.await())
     }
 
     @Test

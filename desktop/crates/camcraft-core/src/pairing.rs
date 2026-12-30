@@ -32,8 +32,8 @@ pub enum PairingError {
     #[error("Pairing was not approved on the phone in time. Connect again to retry")]
     Expired,
 
-    /// Another PC is waiting for approval on the phone.
-    #[error("The phone is handling another pairing request. Connect again to retry")]
+    /// Another PC is waiting for approval, or started streaming before this one was admitted.
+    #[error("The phone is busy with another PC. Connect again to retry")]
     PromptBusy,
 
     /// The phone could not verify this PC's response.

@@ -1,7 +1,6 @@
 package org.artcraft.camcraft.network
 
 import android.Manifest
-import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -46,7 +45,9 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -60,6 +61,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
@@ -178,8 +181,9 @@ class CamCraftStreamService : Service() {
     /** Approved LAN connections by the public key of their PC, so that forgetting a PC ends them. */
     private val pairedSockets = ConcurrentHashMap<Socket, String>()
 
-    /** Parent of client connections; separate from [serverJob] so a failed listener can restart. */
-    private val clientJobs = SupervisorJob(serviceScope.coroutineContext[Job])
+    /** Runs client connections; separate from [serverJob] so a failed listener can restart. */
+    private val clientScope =
+        CoroutineScope(serviceScope.coroutineContext + SupervisorJob(serviceScope.coroutineContext[Job]))
 
     /** Bounds the connections that have not been approved yet. */
     private val pairingSlots = Semaphore(MAX_PENDING_PAIRINGS)
@@ -282,7 +286,15 @@ class CamCraftStreamService : Service() {
         isUsbReceiverRegistered = true
 
         serviceScope.launch {
-            pairingPrompt.request.collect { updatePairingNotification(it) }
+            try {
+                pairingPrompt.request.combine(appVisible, ::Pair).collectLatest { (request, visible) ->
+                    // Rotating the screen hides the activity briefly; do not alert for that.
+                    if (request != null && !visible) delay(PAIRING_ALERT_DELAY_MS)
+                    updatePairingNotification(request.takeIf { !visible })
+                }
+            } finally {
+                updatePairingNotification(null)
+            }
         }
 
         val initialIp = LocalIpResolver.resolveLocalIpv4Address(this)
@@ -486,6 +498,7 @@ class CamCraftStreamService : Service() {
         }
     }
 
+    @OptIn(DelicateCoroutinesApi::class)
     private fun startServer() {
         synchronized(lifecycleLock) {
             if (serverJob?.isActive == true) return
@@ -583,7 +596,8 @@ class CamCraftStreamService : Service() {
                             val clientSocket = boundSocket.accept()
                             // Concurrent, so an unanswered pairing request cannot block other PCs.
                             // sessionMutex still admits one streaming session at a time.
-                            launch(clientJobs) { handleClientConnection(clientSocket) }
+                            // ATOMIC runs the body even if Stop cancels it first, so the socket is closed.
+                            clientScope.launch(start = CoroutineStart.ATOMIC) { handleClientConnection(clientSocket) }
                         } catch (e: SocketException) {
                             if (!boundSocket.isClosed) {
                                 Log.e(TAG, "Socket exception during accept", e)
@@ -953,6 +967,7 @@ class CamCraftStreamService : Service() {
         var inputStream: DataInputStream? = null
         var outputStream: OutputStream? = null
         var sessionEntered = false
+        var sessionReserved = false
         val closeTransport: () -> Unit = {
             synchronized(lifecycleLock) {
                 activeTcpSockets.remove(clientSocket)
@@ -976,8 +991,19 @@ class CamCraftStreamService : Service() {
             inputStream = DataInputStream(BufferedInputStream(clientSocket.getInputStream(), 16384))
 
             if (isLanClient) {
-                val authorized = authorizeLanClient(clientSocket, clientIp, inputStream, outputStream)
-                    ?: return
+                val authorized = authorizeLanClient(
+                    clientSocket,
+                    clientIp,
+                    inputStream,
+                    outputStream,
+                    reserveSession = {
+                        withTimeoutOrNull(SESSION_RESERVE_TIMEOUT_MS) {
+                            sessionMutex.lock()
+                            sessionReserved = true
+                        }
+                        sessionReserved
+                    },
+                ) ?: return
                 inputStream = authorized.input
                 clientSocket.soTimeout = CLIENT_READ_TIMEOUT_MS
                 pairedSockets[clientSocket] = authorized.publicKey
@@ -999,6 +1025,7 @@ class CamCraftStreamService : Service() {
                     val usbActive = isUsbBlockingTcpAdmission(usbJob?.isActive == true, usbAttemptTracker)
                     !usbActive && activeTcpSockets.contains(clientSocket) && !clientSocket.isClosed
                 },
+                sessionReserved = sessionReserved,
             )
         } catch (e: Exception) {
             Log.w(TAG, "Client TCP connection setup/session error: ${e.message}")
@@ -1011,6 +1038,7 @@ class CamCraftStreamService : Service() {
             }
             pairedSockets.remove(clientSocket)
             heldWifiLock?.release()
+            if (sessionReserved) sessionMutex.unlock()
         }
     }
 
@@ -1020,6 +1048,7 @@ class CamCraftStreamService : Service() {
         clientIp: String,
         input: DataInputStream,
         output: OutputStream,
+        reserveSession: suspend () -> Boolean,
     ): AuthorizedDesktop? {
         if (!pairingSlots.tryAcquire()) {
             Log.w(TAG, "Refusing $clientIp: too many connections waiting for approval")
@@ -1035,7 +1064,7 @@ class CamCraftStreamService : Service() {
                 close = { socket.close() },
             )
             val authorized = PairingGate(pairedDesktopStore(this), pairingPrompt)
-                .authorize(transport, isSessionActive = { sessionMutex.isLocked })
+                .authorize(transport, isSessionActive = { sessionMutex.isLocked }, reserveSession)
             Log.i(TAG, "Pairing with $clientIp: ${if (authorized != null) "approved" else "refused"}")
             return authorized
         } finally {
@@ -1169,16 +1198,22 @@ class CamCraftStreamService : Service() {
         }
     }
 
+    /** Runs [block] under [sessionMutex]; with [alreadyHeld] the caller locked it and will unlock it. */
+    private suspend inline fun withSessionLock(alreadyHeld: Boolean, block: () -> Unit) {
+        if (alreadyHeld) block() else sessionMutex.withLock { block() }
+    }
+
     private suspend fun handleClientSession(
         clientLabel: String,
         inputStream: DataInputStream,
         outputStream: OutputStream,
         closeTransport: () -> Unit,
         isTransportStillCurrent: () -> Boolean,
+        sessionReserved: Boolean = false,
     ) {
         var enteredMutex = false
         try {
-            sessionMutex.withLock {
+            withSessionLock(alreadyHeld = sessionReserved) {
                 enteredMutex = true
                 if (isStopping.get() || !currentCoroutineContext().isActive) {
                     closeTransportBeforeStreams(closeTransport, inputStream, outputStream)
@@ -1938,7 +1973,7 @@ class CamCraftStreamService : Service() {
         usbJob = null
         serverJob?.cancel()
         serverJob = null
-        clientJobs.cancelChildren()
+        clientScope.coroutineContext.cancelChildren()
         return CapturedStopTransports(
             session = sessionToClose,
             tcpSockets = socketsToClose,
@@ -1975,7 +2010,7 @@ class CamCraftStreamService : Service() {
     /** Alerts the user while CamCraft is in the background; in the foreground the dialog is enough. */
     private fun updatePairingNotification(request: PairingRequest?) {
         val manager = getSystemService(NotificationManager::class.java) ?: return
-        if (request == null || isAppVisible()) {
+        if (request == null) {
             manager.cancel(PAIRING_NOTIFICATION_ID)
             return
         }
@@ -1996,12 +2031,6 @@ class CamCraftStreamService : Service() {
                 .setAutoCancel(true)
                 .build(),
         )
-    }
-
-    private fun isAppVisible(): Boolean {
-        val process = ActivityManager.RunningAppProcessInfo()
-        ActivityManager.getMyMemoryState(process)
-        return process.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
     }
 
     private fun buildNotification(contentText: String): Notification {
@@ -2032,7 +2061,11 @@ class CamCraftStreamService : Service() {
         const val NOTIFICATION_ID = 9876
         private const val PAIRING_CHANNEL_ID = "camcraft_pairing_channel"
         private const val PAIRING_NOTIFICATION_ID = 9877
+        private const val PAIRING_ALERT_DELAY_MS = 500L
         private const val MAX_PENDING_PAIRINGS = 4
+
+        /** Must stay well below the desktop's 5 s read timeout. */
+        private const val SESSION_RESERVE_TIMEOUT_MS = 2_000L
         private const val PAIRED_DESKTOPS_PREFS = "paired_desktops"
         private const val PAIRED_DESKTOPS_KEY = "desktops"
         private const val CLIENT_READ_TIMEOUT_MS = 10_000
@@ -2070,6 +2103,12 @@ class CamCraftStreamService : Service() {
         val serviceState: StateFlow<StreamServiceState> = _serviceState.asStateFlow()
 
         private val pairingPrompt = PairingPrompt()
+        private val appVisible = MutableStateFlow(false)
+
+        /** Tells the service whether the approval dialog can be seen or a notification is needed. */
+        fun setAppVisible(visible: Boolean) {
+            appVisible.value = visible
+        }
 
         /** Unknown PC waiting for the user's decision, or null. */
         val pairingRequest: StateFlow<PairingRequest?> = pairingPrompt.request
