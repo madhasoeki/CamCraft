@@ -70,11 +70,12 @@ jobs:
           cat > "$RUNNER_TEMP/CheckKey.java" <<'JAVA'
           import java.io.File;
           import java.security.KeyStore;
+          import java.security.PrivateKey;
 
           class CheckKey {
               public static void main(String[] args) throws Exception {
                   KeyStore store = KeyStore.getInstance(new File(args[0]), System.getenv("KEYSTORE_PASS").toCharArray());
-                  if (store.getKey(System.getenv("KEY_ALIAS"), System.getenv("KEY_PASS").toCharArray()) == null) {
+                  if (!(store.getKey(System.getenv("KEY_ALIAS"), System.getenv("KEY_PASS").toCharArray()) instanceof PrivateKey)) {
                       throw new IllegalStateException("No private key found for the configured alias");
                   }
               }
