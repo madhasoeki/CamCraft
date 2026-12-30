@@ -147,3 +147,7 @@ graph:
 # Jalankan pemeriksaan kualitas menyeluruh (Rust + Android + PR Agent)
 check-all: rust-fmt rust-check rust-lint rust-test android-test pr-agent-test
     @echo "Seluruh pemeriksaan Rust, Android, & PR Agent berhasil!"
+
+# Fuzz parser yang menerima data jaringan (target: packet, discovery). Butuh Rust nightly + cargo-fuzz
+fuzz target="packet" seconds="60" toolchain="nightly":
+    cd desktop/crates/camcraft-core && cargo +{{toolchain}} fuzz run --sanitizer none {{target}} -- -max_total_time={{seconds}} -max_len=4096 -malloc_limit_mb=64
