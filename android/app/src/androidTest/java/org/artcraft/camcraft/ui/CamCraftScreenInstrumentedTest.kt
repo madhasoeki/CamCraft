@@ -8,8 +8,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.atomic.AtomicInteger
 import org.artcraft.camcraft.camera.CameraEnumerator
+import org.artcraft.camcraft.network.PairedDesktop
 import org.artcraft.camcraft.network.StreamConnectionStatus
 import org.artcraft.camcraft.network.StreamServiceState
+import org.artcraft.camcraft.ui.components.PairingRequestDialog
 import org.artcraft.camcraft.ui.theme.CamCraftTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -42,6 +44,47 @@ class CamCraftScreenInstrumentedTest {
         composeRule.onNodeWithText("Wi-Fi Pairing QR Code").assertIsDisplayed()
         composeRule.onNodeWithText("camcraft://192.168.1.42:9876", substring = true)
             .assertIsDisplayed()
+    }
+
+    @Test
+    fun pairingDialogShowsCodeAndReportsTheAnswer() {
+        val answers = mutableListOf<Boolean>()
+        composeRule.setContent {
+            CamCraftTheme {
+                PairingRequestDialog(
+                    clientName = "fedora",
+                    address = "192.168.1.7",
+                    code = "0427",
+                    onAnswer = { answers += it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("0427").assertIsDisplayed()
+        composeRule.onNodeWithText("fedora", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Allow").performClick()
+        composeRule.onNodeWithText("Deny").performClick()
+        assertEquals(listOf(true, false), answers)
+    }
+
+    @Test
+    fun approvedPcCanBeRemoved() {
+        val desktop = PairedDesktop(publicKey = "04abcdef", name = "fedora")
+        val removed = mutableListOf<PairedDesktop>()
+        composeRule.setContent {
+            CamCraftTheme {
+                CamCraftScreen(
+                    state = StreamServiceState(status = StreamConnectionStatus.STOPPED),
+                    onToggleServer = {},
+                    pairedDesktops = listOf(desktop),
+                    onForgetDesktop = { removed += it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("PCs 1").performClick()
+        composeRule.onNodeWithText("Remove").performClick()
+        assertEquals(listOf(desktop), removed)
     }
 
     @Test

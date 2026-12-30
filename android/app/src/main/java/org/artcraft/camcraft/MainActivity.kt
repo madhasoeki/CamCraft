@@ -31,6 +31,7 @@ import org.artcraft.camcraft.network.StreamConnectionStatus
 import org.artcraft.camcraft.network.UsbAccessoryTransport
 import org.artcraft.camcraft.ui.CamCraftScreen
 import org.artcraft.camcraft.ui.OledSaverOverlay
+import org.artcraft.camcraft.ui.components.PairingRequestDialog
 import org.artcraft.camcraft.ui.rememberDeviceTelemetry
 import org.artcraft.camcraft.ui.theme.ArtCraftColors
 import org.artcraft.camcraft.ui.theme.CamCraftTheme
@@ -73,6 +74,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val serviceState by CamCraftStreamService.serviceState.collectAsStateWithLifecycle()
+            val pairingRequest by CamCraftStreamService.pairingRequest.collectAsStateWithLifecycle()
+            val pairedDesktops by CamCraftStreamService.pairedDesktops(this)
+                .collectAsStateWithLifecycle()
             val updateState by AppUpdateManager.state.collectAsStateWithLifecycle()
             val deviceTelemetry = rememberDeviceTelemetry()
             var isDimmed by rememberSaveable { mutableStateOf(false) }
@@ -110,6 +114,8 @@ class MainActivity : ComponentActivity() {
                         onTapToFocus = { CamCraftStreamService.focusAtPoint(it) },
                         showViewfinder = !isDimmed && isForeground,
                         telemetry = deviceTelemetry,
+                        pairedDesktops = pairedDesktops,
+                        onForgetDesktop = { CamCraftStreamService.forgetDesktop(this@MainActivity, it) },
                         updateState = updateState,
                         onUpdateAction = { AppUpdateManager.downloadAndInstall(this@MainActivity) },
                         onDismissUpdate = { AppUpdateManager.dismiss() },
@@ -122,6 +128,15 @@ class MainActivity : ComponentActivity() {
                             state = serviceState,
                             onExit = { isDimmed = false },
                             telemetry = deviceTelemetry,
+                        )
+                    }
+
+                    pairingRequest?.let { request ->
+                        PairingRequestDialog(
+                            clientName = request.clientName,
+                            address = request.address,
+                            code = request.code,
+                            onAnswer = request::answer,
                         )
                     }
                 }

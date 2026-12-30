@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **Wi-Fi pairing protocol (groundwork).** Defined the `PAIR_CHALLENGE`, `PAIR_RESPONSE`, `PAIR_REVEAL` and `PAIR_STATUS` packets, their signature checks and a 4-digit code that cannot be steered by either side in Rust and Kotlin (`docs/PROTOCOL.md` §6). Pairing is not enforced yet.
+- **Wi-Fi pairing.** The phone now refuses unknown PCs on Wi-Fi. The first time a PC connects, both screens show a 4-digit code and you tap **Allow** on the phone; later connections are automatic. The **PCs** button in the Android app lists approved PCs and removes them. USB is unchanged. **Update the PC and the phone together:** older desktop versions cannot connect to this Android version over Wi-Fi (`docs/PROTOCOL.md` §6).
 
 ### Fixed
 - **Android:** Impossible `ConfigureStream` values (such as a zero width) are now rejected. Previously they stopped the video and were reused for every later connection until the settings were changed.

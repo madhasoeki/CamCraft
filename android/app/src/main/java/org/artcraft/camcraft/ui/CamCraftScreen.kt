@@ -67,11 +67,13 @@ import kotlinx.coroutines.delay
 import org.artcraft.camcraft.BuildConfig
 import org.artcraft.camcraft.R
 import org.artcraft.camcraft.network.CamCraftStreamService
+import org.artcraft.camcraft.network.PairedDesktop
 import org.artcraft.camcraft.network.StreamConnectionStatus
 import org.artcraft.camcraft.network.StreamServiceState
 import org.artcraft.camcraft.protocol.CameraInfo
 import org.artcraft.camcraft.protocol.ResolutionOption
 import org.artcraft.camcraft.ui.components.CamCraftIcons
+import org.artcraft.camcraft.ui.components.PairedDesktopsDialog
 import org.artcraft.camcraft.ui.components.PrimaryServerButton
 import org.artcraft.camcraft.ui.components.QuickControlDock
 import org.artcraft.camcraft.ui.components.UpdateBanner
@@ -102,6 +104,8 @@ fun CamCraftScreen(
     onTapToFocus: (MeteringPoint) -> Unit = {},
     showViewfinder: Boolean = true,
     telemetry: DeviceTelemetry? = null,
+    pairedDesktops: List<PairedDesktop> = emptyList(),
+    onForgetDesktop: (PairedDesktop) -> Unit = {},
     updateState: UpdateUiState = UpdateUiState.Idle,
     appVersionName: String = BuildConfig.VERSION_NAME,
     onUpdateAction: () -> Unit = {},
@@ -115,6 +119,16 @@ fun CamCraftScreen(
     val hasFlash = activeCamera?.hasFlash ?: true
     val hasMultiCamera = state.cameras.size > 1
     var showPairingQr by rememberSaveable { mutableStateOf(false) }
+
+    var showPairedDesktops by rememberSaveable { mutableStateOf(false) }
+
+    if (showPairedDesktops) {
+        PairedDesktopsDialog(
+            desktops = pairedDesktops,
+            onForget = onForgetDesktop,
+            onDismiss = { showPairedDesktops = false },
+        )
+    }
 
     val activeEndpoint = state.wifiEndpoint
     if (showPairingQr && activeEndpoint != null) {
@@ -146,6 +160,8 @@ fun CamCraftScreen(
             updateState = updateState,
             appVersionName = appVersionName,
             onCheckUpdates = onCheckUpdates,
+            pairedDesktopCount = pairedDesktops.size,
+            onShowPairedDesktops = { showPairedDesktops = true },
             onShowPairingQr = { if (state.wifiEndpoint != null) showPairingQr = true },
         )
 
@@ -218,6 +234,8 @@ private fun TopStatusHeader(
     updateState: UpdateUiState,
     appVersionName: String,
     onCheckUpdates: () -> Unit,
+    pairedDesktopCount: Int = 0,
+    onShowPairedDesktops: () -> Unit = {},
     onShowPairingQr: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -475,6 +493,29 @@ private fun TopStatusHeader(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
+
+                    if (pairedDesktopCount > 0) {
+                        Surface(
+                            color = ArtCraftColors.SurfaceCard,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, ArtCraftColors.BorderSubtle),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = "Manage approved PCs",
+                                    onClick = onShowPairedDesktops,
+                                ),
+                        ) {
+                            Text(
+                                text = "PCs $pairedDesktopCount",
+                                color = ArtCraftColors.TextSecondary,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
 
                     if (canCopyEndpoint) {
                         Row(

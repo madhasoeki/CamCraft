@@ -128,7 +128,7 @@ cd android
 1. Open **CamCraft** on your Android phone (for Wi-Fi, tap **Start Server**; for USB, simply plug in the cable).
 2. Launch `camcraft-gui` on Linux (or `./CamCraft-*.AppImage`):
    - **USB (Plug & Play):** Plug in your phone via USB, tap **Allow** on the Android USB accessory prompt, and click **Connect via USB (Plug & Play)**. (If you prefer ADB forwarding, switch to **Legacy ADB** in the **Connect** tab.)
-   - **Wi-Fi:** Pick your phone from **Wi-Fi Discovered Devices (mDNS)** or enter `<phone-ip>:9876`.
+   - **Wi-Fi:** Pick your phone from **Wi-Fi Discovered Devices (mDNS)** or enter `<phone-ip>:9876`. The first time, compare the 4-digit code on both screens and tap **Allow** on the phone; later connections are automatic.
 3. Select **CamCraft Virtual Camera** and **CamCraft Virtual Mic** inside OBS Studio, Discord / Vesktop, Chromium, or Firefox.
 
 **Keyboard shortcuts (GUI):** `[M]` Mute Mic · `[P]` Pause/Resume Preview (lowest CPU latency) · `[H]` Horizontal Mirror · `[R]` Rotate +90° CW.

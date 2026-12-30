@@ -223,12 +223,19 @@ data class CcftPacket(
 
         /**
          * Reads a complete CCFT packet from a [DataInputStream].
-         * Validates magic bytes, protocol version, and maximum payload length.
+         * Validates magic bytes, protocol version, and maximum payload length. Pass a smaller
+         * [maxPayloadBytes] for peers that are not trusted yet; it is checked before allocating.
          */
-        fun readPacket(input: DataInputStream): CcftPacket {
+        fun readPacket(
+            input: DataInputStream,
+            maxPayloadBytes: Int = CcftProtocolConstants.MAX_PAYLOAD_BYTES,
+        ): CcftPacket {
             val headerBytes = ByteArray(CcftProtocolConstants.HEADER_SIZE_BYTES)
             input.readFully(headerBytes)
             val header = CcftHeader.fromByteArray(headerBytes)
+            if (header.payloadLen > maxPayloadBytes) {
+                throw CcftProtocolException.PayloadTooLarge(header.payloadLen.toLong(), maxPayloadBytes)
+            }
 
             val payload = if (header.payloadLen > 0) {
                 val data = ByteArray(header.payloadLen)

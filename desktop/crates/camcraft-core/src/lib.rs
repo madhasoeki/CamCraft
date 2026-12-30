@@ -350,6 +350,9 @@ pub mod discovery;
 /// Linux `v4l2loopback` virtual camera sink (Stage 4+).
 pub mod vcam;
 
+/// Wi-Fi pairing identity and handshake.
+pub mod pairing;
+
 /// PipeWire / PulseAudio virtual microphone sink (Stage 7+).
 pub mod vmic;
 

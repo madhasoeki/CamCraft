@@ -220,6 +220,11 @@ pub enum GuiUpdate {
         endpoint: String,
     },
     Connected(ConnectionMode),
+    /// The phone is asking its user to approve this PC.
+    PairingCode {
+        mode: ConnectionMode,
+        code: String,
+    },
     Reconnecting {
         mode: ConnectionMode,
         endpoint: String,
@@ -1491,6 +1496,7 @@ async fn start_connection(
         let event_loop = async move {
             let mut disconnected_emitted = false;
             let mut last_audio_repaint: Option<Instant> = None;
+            let mut pairing_shown = false;
 
             while let Some(event) = event_rx.recv().await {
                 match event {
@@ -1568,7 +1574,14 @@ async fn start_connection(
                             },
                         );
                     }
+                    ClientEvent::PairingCode(code) => {
+                        pairing_shown = true;
+                        emit(&update_tx_c, &ctx_c, GuiUpdate::PairingCode { mode, code });
+                    }
                     ClientEvent::Hello(hello) => {
+                        if std::mem::take(&mut pairing_shown) {
+                            emit(&update_tx_c, &ctx_c, GuiUpdate::Connected(mode));
+                        }
                         audio_tx_c.set_state(
                             hello.active_state.audio_enabled,
                             hello.active_state.audio_muted,
@@ -1736,6 +1749,7 @@ fn format_client_error(err: &ClientError) -> String {
                 dur.as_secs_f64()
             );
         }
+        ClientError::Pairing(pairing_err) => return pairing_err.to_string(),
         ClientError::ConnectionClosed => {
             return "Connection closed by Android sender".to_owned();
         }
@@ -1761,7 +1775,10 @@ fn format_client_error(err: &ClientError) -> String {
 
 fn format_disconnect_reason(reason: &str) -> String {
     let lower = reason.to_ascii_lowercase();
-    if is_usb_permission_denied_reason(reason) {
+    if lower.starts_with("pairing ") {
+        // Already user-facing; it may quote a lower-level reason that matches a rule below.
+        reason.to_owned()
+    } else if is_usb_permission_denied_reason(reason) {
         "USB permission denied — click 'Grant USB Access' in the Connect tab".to_owned()
     } else if lower.contains("no aoa-capable android device found") {
         "No Android phone detected on USB — plug in your phone, unlock it, and open CamCraft"

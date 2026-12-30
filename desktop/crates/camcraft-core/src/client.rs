@@ -4,8 +4,10 @@
 //! decodes CCFT v1 packet frames, sends periodic heartbeat pings, measures RTT latency,
 //! and tracks real-time video frame rate and network bitrate metrics.
 
+use std::collections::VecDeque;
 use std::future::Future;
 use std::net::{SocketAddr, SocketAddrV4};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -13,15 +15,20 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bytes::{Bytes, BytesMut};
 use camcraft_protocol::{
     AudioConfigPayload, ControlAck, ControlCmd, ControlHello, Packet, PacketHeader, PacketType,
-    ProtocolError,
+    PairChallenge, PairReveal, PairStatus, ProtocolError,
 };
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 #[cfg(target_os = "linux")]
 use tokio::net::TcpSocket;
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tracing::{debug, error, info, warn};
+
+use crate::pairing::{self, PairingError, PairingHandshake};
+
+/// Commands kept while the phone has not opened the session yet.
+const MAX_HELD_COMMANDS: usize = 32;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -61,6 +68,17 @@ pub enum ClientError {
     /// USB AOA v1 transport failure.
     #[error("USB AOA error: {0}")]
     UsbAoa(#[from] crate::usb_aoa::UsbAoaError),
+
+    /// Wi-Fi pairing did not complete.
+    #[error(transparent)]
+    Pairing(#[from] PairingError),
+}
+
+impl ClientError {
+    /// True when retrying needs the user, so the reconnect loop must stop (`docs/PROTOCOL.md` §6.5).
+    const fn stops_reconnect(&self) -> bool {
+        matches!(self, Self::Pairing(e) if !matches!(e, PairingError::PhoneBusy))
+    }
 }
 
 /// Real-time streaming metrics aggregated over a 1-second sliding window.
@@ -98,6 +116,8 @@ impl Default for StreamStats {
 pub enum ClientEvent {
     /// TCP connection established with an outbound command sender handle.
     Connected(ClientSender),
+    /// The phone asks its user to approve this PC; show this code so they can compare it.
+    PairingCode(String),
     /// Initial device discovery message containing camera sensors and current state.
     Hello(ControlHello),
     /// Video frame packet received.
@@ -160,6 +180,8 @@ pub struct ClientConfig {
     pub read_timeout: Duration,
     /// Initial read buffer capacity in bytes (defaults to 256 KiB).
     pub read_buffer_capacity: usize,
+    /// Directory of this PC's pairing key (defaults to the per-user data directory).
+    pub identity_dir: Option<PathBuf>,
 }
 
 impl ClientConfig {
@@ -172,6 +194,7 @@ impl ClientConfig {
             ping_interval: Duration::from_secs(1),
             read_timeout: DEFAULT_READ_TIMEOUT,
             read_buffer_capacity: 262_144,
+            identity_dir: None,
         }
     }
 
@@ -184,6 +207,7 @@ impl ClientConfig {
             ping_interval: Duration::from_secs(1),
             read_timeout: DEFAULT_READ_TIMEOUT,
             read_buffer_capacity: 262_144,
+            identity_dir: None,
         }
     }
 
@@ -390,7 +414,9 @@ where
                 if hello_seen.load(Ordering::Relaxed) {
                     established_once = true;
                     attempt = 1;
-                } else if established_once || reconnect.reconnect_on_initial_failure {
+                } else if !err.stops_reconnect()
+                    && (established_once || reconnect.reconnect_on_initial_failure)
+                {
                     attempt = attempt.saturating_add(1).max(1);
                 } else {
                     let _ = event_tx
@@ -534,6 +560,19 @@ async fn run_aoa_client_loop_inner(
     Err(err)
 }
 
+/// Packets that Android only sends once a session is open.
+const fn opens_session(packet_type: PacketType) -> bool {
+    !matches!(
+        packet_type,
+        PacketType::PairChallenge
+            | PacketType::PairResponse
+            | PacketType::PairReveal
+            | PacketType::PairStatus
+            | PacketType::HeartbeatPing
+            | PacketType::HeartbeatPong
+    )
+}
+
 /// Runs the bidirectional CCFT v1 read/write/heartbeat/stats session over an arbitrary
 /// `AsyncRead` + `AsyncWrite` stream pair (TCP socket or USB AOA `UnixStream`).
 pub async fn run_client_stream_loop<R, W>(
@@ -563,17 +602,35 @@ where
     // Spawn outbound writer task
     let shutdown_writer = shutdown.clone();
     let stop_writer = session_stop.clone();
+    // Before the phone opens the session it accepts only pairing and heartbeat packets, so
+    // commands wait until its first session packet arrives.
+    let (session_open_tx, mut session_open_rx) = watch::channel(false);
     let writer_task = tokio::spawn(async move {
         let mut encode_buf = BytesMut::with_capacity(1024);
+        let mut session_open = false;
+        let mut held = VecDeque::new();
         while !shutdown_writer.load(Ordering::Relaxed) && !stop_writer.load(Ordering::Relaxed) {
             let next_pkt = tokio::select! {
                 biased;
                 Some(p) = pong_rx.recv() => Some(p),
+                _ = session_open_rx.changed(), if !session_open => {
+                    session_open = true;
+                    continue;
+                }
+                () = std::future::ready(()), if session_open && !held.is_empty() => {
+                    held.pop_front()
+                }
                 p = cmd_rx.recv() => p,
             };
             let Some(packet) = next_pkt else {
                 break;
             };
+            if !session_open && packet.header.packet_type == PacketType::ControlCmd {
+                if held.len() < MAX_HELD_COMMANDS {
+                    held.push_back(packet);
+                }
+                continue;
+            }
             encode_buf.clear();
             packet.encode(&mut encode_buf);
             if let Err(e) = writer.write_all(&encode_buf).await {
@@ -609,6 +666,7 @@ where
     // Receiver loop state
     let mut read_buf = BytesMut::with_capacity(config.read_buffer_capacity);
 
+    let mut handshake = PairingHandshake::new();
     let mut stats = StreamStats::default();
     let mut interval_frames: u64 = 0;
     let mut interval_bytes: u64 = 0;
@@ -671,6 +729,10 @@ where
 
             // Decode all complete CCFT packets in read_buf
             while let Some(packet) = Packet::decode(&mut read_buf)? {
+                if !*session_open_tx.borrow() && opens_session(packet.header.packet_type) {
+                    handshake.on_session_packet()?;
+                    session_open_tx.send_replace(true);
+                }
                 match packet.header.packet_type {
                     PacketType::ControlHello => {
                         let hello: ControlHello = packet.decode_json()?;
@@ -773,14 +835,32 @@ where
                     PacketType::ControlCmd => {
                         warn!("Received unexpected CONTROL_CMD from sender peer");
                     }
-                    PacketType::PairChallenge
-                    | PacketType::PairResponse
-                    | PacketType::PairReveal
-                    | PacketType::PairStatus => {
-                        warn!(
-                            packet_type = ?packet.header.packet_type,
-                            "Received pairing packet, but this version does not support Wi-Fi pairing"
-                        );
+                    PacketType::PairChallenge => {
+                        let challenge: PairChallenge = packet.decode_json()?;
+                        let dir = config
+                            .identity_dir
+                            .clone()
+                            .or_else(pairing::default_identity_dir);
+                        let response = handshake.on_challenge(&challenge, dir.as_deref())?;
+                        let response = Packet::pair_response(current_time_us(), &response)?;
+                        pong_tx
+                            .try_send(response)
+                            .map_err(|e| ClientError::Channel(e.to_string()))?;
+                        info!("Answered Wi-Fi pairing challenge");
+                    }
+                    PacketType::PairReveal => {
+                        let reveal: PairReveal = packet.decode_json()?;
+                        let code = handshake.on_reveal(&reveal)?;
+                        info!("Waiting for approval on the phone");
+                        let _ = event_tx.send(ClientEvent::PairingCode(code)).await;
+                    }
+                    PacketType::PairStatus => {
+                        let status: PairStatus = packet.decode_json()?;
+                        handshake.on_status(status)?;
+                        info!("This PC is approved by the phone");
+                    }
+                    PacketType::PairResponse => {
+                        warn!("Received unexpected PAIR_RESPONSE from sender peer");
                     }
                 }
             }
@@ -789,6 +869,13 @@ where
         Ok(())
     }
     .await;
+
+    // Any other failure while the phone decides must not trigger a silent retry (§6.5).
+    let loop_result = loop_result.map_err(|e| match e {
+        ClientError::Pairing(_) => e,
+        _ if handshake.awaiting_approval() => PairingError::Interrupted(e.to_string()).into(),
+        _ => e,
+    });
 
     // Cleanup session background tasks without modifying caller's `shutdown` flag
     session_stop.store(true, Ordering::Relaxed);
@@ -1054,6 +1141,7 @@ mod tests {
             ping_interval: Duration::from_millis(25),
             read_timeout: Duration::from_secs(3),
             read_buffer_capacity: 64 * 1024,
+            identity_dir: None,
         };
 
         let (event_tx, mut event_rx) = mpsc::channel(32);
@@ -1300,6 +1388,7 @@ mod tests {
             ping_interval: Duration::from_secs(60),
             read_timeout: Duration::from_millis(120),
             read_buffer_capacity: 4096,
+            identity_dir: None,
         };
         let (event_tx, mut event_rx) = mpsc::channel(32);
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -1376,6 +1465,7 @@ mod tests {
             ping_interval: Duration::from_secs(60),
             read_timeout: Duration::from_millis(80),
             read_buffer_capacity: 4096,
+            identity_dir: None,
         };
         let (event_tx_2, mut event_rx_2) = mpsc::channel(32);
         let shutdown_2 = Arc::new(AtomicBool::new(false));
@@ -1481,6 +1571,7 @@ mod tests {
             ping_interval: Duration::from_secs(60),
             read_timeout: Duration::from_secs(5),
             read_buffer_capacity: 4096,
+            identity_dir: None,
         };
         let (event_tx, mut event_rx) = mpsc::channel(32);
         let shutdown = Arc::new(AtomicBool::new(false));
