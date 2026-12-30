@@ -24,20 +24,26 @@ import org.artcraft.camcraft.protocol.PairState
 import org.artcraft.camcraft.protocol.PairStatus
 import org.artcraft.camcraft.protocol.Pairing
 
-/** An unknown PC waiting for the user's decision. */
+/** An unknown PC waiting for the user's decision, for at most [timeoutMs] from now. */
 class PairingRequest(
     val clientName: String,
     val address: String,
     val code: String,
+    timeoutMs: Long,
 ) {
+    private val deadlineNs = System.nanoTime() + timeoutMs * 1_000_000L
     private val answer = AtomicReference<PairState?>(null)
 
     /** [PairState.APPROVED] or [PairState.DENIED]; null until the user answers. */
     internal val decision: PairState?
         get() = answer.get()
 
-    /** Records the user's answer; only the first one counts. */
+    internal val isExpired: Boolean
+        get() = System.nanoTime() - deadlineNs >= 0
+
+    /** Records the user's answer; only the first one counts, and none after the deadline. */
     fun answer(allow: Boolean) {
+        if (isExpired) return
         answer.compareAndSet(null, if (allow) PairState.APPROVED else PairState.DENIED)
     }
 }
@@ -154,6 +160,7 @@ class PairingGate(
                 clientName = sanitizeClientName(response.clientName),
                 address = transport.address,
                 code = Pairing.code(nonce, clientNonce, publicKeyBytes),
+                timeoutMs = approvalTimeoutMs,
             )
             if (!prompt.tryShow(request)) {
                 transport.sendStatus(PairState.BUSY)
@@ -209,10 +216,11 @@ class PairingGate(
         packets: DataInputStream,
         request: PairingRequest,
     ): PairState? {
-        val deadlineNs = System.nanoTime() + approvalTimeoutMs * 1_000_000L
         while (true) {
+            // Read before the decision, so an answer given just in time is never missed.
+            val expired = request.isExpired
             request.decision?.let { return it }
-            if (System.nanoTime() >= deadlineNs) return PairState.EXPIRED
+            if (expired) return PairState.EXPIRED
 
             // Poll one byte only: a timeout inside a packet would lose the bytes already read.
             transport.setReadTimeoutMs(DECISION_POLL_MS)

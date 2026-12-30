@@ -5,6 +5,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
@@ -100,11 +101,18 @@ impl DesktopIdentity {
 
 /// Creates the key atomically so that a GUI and a CLI started together agree on one identity.
 fn create_key(dir: &Path, path: &Path) -> Result<Vec<u8>, String> {
+    // Keeps the temporary files of simultaneous calls in this process apart.
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
     let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &SystemRandom::new())
         .map_err(|_| "key generation failed".to_owned())?;
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
 
-    let temp = dir.join(format!("{KEY_FILE_NAME}.{}.tmp", std::process::id()));
+    let temp = dir.join(format!(
+        "{KEY_FILE_NAME}.{}.{}.tmp",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = fs::remove_file(&temp);
     let written = write_private_file(&temp, pkcs8.as_ref())
         // Unlike `rename`, `hard_link` never replaces a key another process just created.
@@ -348,6 +356,28 @@ mod tests {
                 .permissions()
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn simultaneous_first_use_agrees_on_one_identity() {
+        const THREADS: usize = 8;
+        for _ in 0..10 {
+            let dir = TempDir::new("simultaneous");
+            let barrier = std::sync::Barrier::new(THREADS);
+            let keys: Vec<_> = std::thread::scope(|scope| {
+                let threads: Vec<_> = (0..THREADS)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            barrier.wait();
+                            DesktopIdentity::load_or_create(&dir.0).unwrap().public_key
+                        })
+                    })
+                    .collect();
+                threads.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            assert!(keys.iter().all(|key| *key == keys[0]));
+            assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
         }
     }
 

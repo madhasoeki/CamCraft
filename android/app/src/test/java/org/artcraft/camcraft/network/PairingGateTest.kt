@@ -1,6 +1,7 @@
 package org.artcraft.camcraft.network
 
 import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.IOException
@@ -15,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -279,6 +281,36 @@ class PairingGateTest {
         assertNull(prompt.request.value)
         request.answer(true)
         assertTrue(store.desktops.value.isEmpty())
+    }
+
+    /** Answers while the gate is blocked inside a heartbeat that straddles the deadline. */
+    private suspend fun CoroutineScope.answerDuringSlowHeartbeat(answerDelayMs: Long): PairState {
+        val (pc, result) = connect(gate = PairingGate(store, prompt, approvalTimeoutMs = 600))
+        pc.respond()
+        pc.next()
+        val request = shownRequest()
+        val heartbeat = ByteArrayOutputStream().also { CcftPacket.heartbeatPing(1).encodeTo(it) }.toByteArray()
+        pc.sendRaw(heartbeat.first())
+        delay(answerDelayMs)
+        request.answer(true)
+        delay(1_000 - answerDelayMs)
+        heartbeat.drop(1).forEach(pc::sendRaw)
+        val state = pc.status()
+        pc.close()
+        result.await()
+        return state
+    }
+
+    @Test
+    fun approvalAfterTheDeadlineIsRejectedEvenDuringAHeartbeat() = runTest {
+        assertEquals(PairState.EXPIRED, answerDuringSlowHeartbeat(answerDelayMs = 800))
+        assertTrue(store.desktops.value.isEmpty())
+    }
+
+    @Test
+    fun approvalBeforeTheDeadlineCountsEvenIfAHeartbeatFinishesLater() = runTest {
+        assertEquals(PairState.APPROVED, answerDuringSlowHeartbeat(answerDelayMs = 100))
+        assertEquals(1, store.desktops.value.size)
     }
 
     @Test
