@@ -693,7 +693,6 @@ dependencies = [
 name = "camcraft-core"
 version = "0.2.1"
 dependencies = [
- "anyhow",
  "bytes",
  "camcraft-protocol",
  "camcraft-vcam-dshow",
