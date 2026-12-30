@@ -65,9 +65,22 @@ jobs:
             echo "::error::ANDROID_KEYSTORE_BASE64 is not valid base64."
             exit 1
           fi
-          # Exporting a CSR needs the private key, so this checks both passwords and the alias.
-          if ! keytool -certreq -keystore "$KEYSTORE" -alias "$KEY_ALIAS" \
-            -storepass:env KEYSTORE_PASS -keypass:env KEY_PASS >/dev/null; then
+          # keytool ignores a wrong key password for PKCS12, but the Gradle build does not,
+          # so load the private key the same way the build will.
+          cat > "$RUNNER_TEMP/CheckKey.java" <<'JAVA'
+          import java.io.File;
+          import java.security.KeyStore;
+
+          class CheckKey {
+              public static void main(String[] args) throws Exception {
+                  KeyStore store = KeyStore.getInstance(new File(args[0]), System.getenv("KEYSTORE_PASS").toCharArray());
+                  if (store.getKey(System.getenv("KEY_ALIAS"), System.getenv("KEY_PASS").toCharArray()) == null) {
+                      throw new IllegalStateException("No private key found for the configured alias");
+                  }
+              }
+          }
+          JAVA
+          if ! java "$RUNNER_TEMP/CheckKey.java" "$KEYSTORE"; then
             echo "::error::The Android keystore cannot be opened with the configured alias and passwords."
             exit 1
           fi
