@@ -13,24 +13,36 @@ use super::separator_dot;
 
 /// Explains the total latency stage by stage.
 fn latency_details(latency: &LatencyBreakdown, rtt_ms: f64, target_ms: f64) -> String {
+    let ms = |value: Option<f64>| value.map_or("unknown".to_owned(), |v| format!("{v:.1} ms"));
+    let phone = latency.phone;
+    let camera = match phone {
+        Some(phone) if phone.camera_ms.is_none() => {
+            format!("Camera and encoding  {:.1} ms", phone.encode_ms)
+        }
+        _ => format!(
+            "Camera               {}\nEncoding             {}",
+            ms(phone.and_then(|p| p.camera_ms)),
+            ms(phone.map(|p| p.encode_ms)),
+        ),
+    };
+    let added = match latency.added_ms() {
+        Some(added) => format!("{added:.1} ms (target {target_ms:.0} ms)"),
+        None => "unknown".to_owned(),
+    };
     format!(
-        "Camera               {:.1} ms\n\
-         Encoding             {:.1} ms\n\
-         Sending from phone   {:.1} ms\n\
-         Network              {:.1} ms\n\
+        "{camera}\n\
+         Sending from phone   {}\n\
+         Network              {}\n\
          Decoding             {:.1} ms\n\
          Virtual camera       {:.1} ms\n\
-         Total without camera {:.1} ms (target {target_ms:.0} ms)\n\n\
+         Total without camera {added}\n\n\
          Slowest frame        {:.1} ms\n\
          Round trip (RTT)     {rtt_ms:.1} ms\n\n\
          Accurate to ±{:.1} ms. Does not include the app that shows the camera or your monitor.",
-        latency.camera_ms,
-        latency.encode_ms,
-        latency.phone_send_ms,
-        latency.network_ms,
+        ms(phone.map(|p| p.send_ms)),
+        ms(phone.map(|p| p.network_ms)),
         latency.decode_ms,
         latency.output_ms,
-        latency.added_ms(),
         latency.max_total_ms,
         latency.clock_error_ms,
     )
@@ -130,7 +142,10 @@ pub(crate) fn render_telemetry_bar(app: &mut CamCraftApp, ui: &mut egui::Ui) {
                 if let Some(latency) = &app.stats.latency {
                     let wifi = app.status == ConnectionStatus::Connected(ConnectionMode::Wifi);
                     let target_ms = theme::latency_target_ms(wifi);
-                    let color = theme::added_latency_color(latency.added_ms(), target_ms);
+                    // Without the camera's share there is nothing to compare with the target.
+                    let color = latency.added_ms().map_or(COLOR_TEXT_PRIMARY, |added_ms| {
+                        theme::added_latency_color(added_ms, target_ms)
+                    });
                     ui.label(
                         egui::RichText::new(format!("Latency {:.0} ms", latency.total_ms))
                             .color(color)
@@ -548,4 +563,46 @@ fn summarize_release_notes(notes: &str) -> String {
         out.push_str("...");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use camcraft_core::latency::PhoneStages;
+
+    fn details(phone: Option<PhoneStages>) -> String {
+        let latency = LatencyBreakdown {
+            phone,
+            decode_ms: 4.0,
+            output_ms: 0.5,
+            total_ms: 97.0,
+            max_total_ms: 130.0,
+            clock_error_ms: 1.4,
+        };
+        latency_details(&latency, 3.0, 35.0)
+    }
+
+    #[test]
+    fn latency_details_compare_with_the_target_only_if_the_camera_time_is_known() {
+        let mut phone = PhoneStages {
+            camera_ms: Some(58.0),
+            encode_ms: 29.0,
+            send_ms: 1.0,
+            network_ms: 4.5,
+        };
+        let known = details(Some(phone));
+        assert!(known.contains("Camera               58.0 ms\nEncoding             29.0 ms"));
+        assert!(known.contains("Total without camera 39.0 ms (target 35 ms)"));
+
+        phone.camera_ms = None;
+        phone.encode_ms = 87.0;
+        let no_camera = details(Some(phone));
+        assert!(no_camera.starts_with("Camera and encoding  87.0 ms\n"));
+        assert!(no_camera.contains("Total without camera unknown\n"));
+
+        let no_phone = details(None);
+        assert!(no_phone.contains("Network              unknown\n"));
+        assert!(no_phone.contains("Decoding             4.0 ms\n"));
+        assert!(!no_phone.contains("target"));
+    }
 }

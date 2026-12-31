@@ -34,18 +34,12 @@ const CLOCK_JUMP_US: i64 = 100_000;
 /// Totals outside this range mean that the frame timestamps do not use the reported clock.
 const PLAUSIBLE_TOTAL_US: std::ops::Range<i64> = -100_000..10_000_000;
 
-/// Average latency per stage of recent frames, in milliseconds.
+/// Average latency of recent frames, in milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LatencyBreakdown {
-    /// Camera timestamp until the camera finished the frame: exposure and image processing.
-    /// Zero if the phone cannot tell; `encode_ms` then includes it.
-    pub camera_ms: f64,
-    /// Finished camera frame to encoded frame.
-    pub encode_ms: f64,
-    /// Encoded frame to socket write on the phone, including its send queue.
-    pub phone_send_ms: f64,
-    /// Socket write on the phone to arrival at the decoder queue on this PC.
-    pub network_ms: f64,
+    /// Stages before the PC, or `None` if the phone's averages also cover frames that did not
+    /// reach the virtual camera, for example because the PC dropped them.
+    pub phone: Option<PhoneStages>,
     /// Decoder queue wait, decoding, and conversion.
     pub decode_ms: f64,
     /// Writing to the virtual camera.
@@ -58,11 +52,26 @@ pub struct LatencyBreakdown {
     pub clock_error_ms: f64,
 }
 
+/// The part of [`LatencyBreakdown`] that needs the phone's own measurements.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PhoneStages {
+    /// Camera timestamp until the camera finished the frame: exposure and image processing.
+    /// `None` if the phone cannot tell; `encode_ms` then includes it.
+    pub camera_ms: Option<f64>,
+    /// Finished camera frame to encoded frame.
+    pub encode_ms: f64,
+    /// Encoded frame to socket write on the phone, including its send queue.
+    pub send_ms: f64,
+    /// Socket write on the phone to arrival at the decoder queue on this PC.
+    pub network_ms: f64,
+}
+
 impl LatencyBreakdown {
-    /// Latency added after the camera, which is what the targets in `docs/PRD.md` limit.
+    /// Latency added after the camera, which is what the targets in `docs/PRD.md` limit, or
+    /// `None` if the camera's share is unknown.
     #[must_use]
-    pub fn added_ms(&self) -> f64 {
-        self.total_ms - self.camera_ms
+    pub fn added_ms(&self) -> Option<f64> {
+        Some(self.total_ms - self.phone?.camera_ms?)
     }
 }
 
@@ -120,6 +129,9 @@ struct Totals {
     total_us: i64,
     max_total_us: i64,
     clock_error_us: i64,
+    /// A phone report did not describe exactly the written frames.
+    phone_mismatch: bool,
+    camera_unknown: bool,
 }
 
 fn diff_us(later: u64, earlier: u64) -> i64 {
@@ -228,27 +240,29 @@ impl State {
             .phone
             .pop_front_if(|phone| phone.last_pts_us <= newest.pts_us)
         {
+            let frames_before = totals.frames;
             while let Some(frame) = self
                 .written
                 .pop_front_if(|frame| frame.pts_us <= phone.last_pts_us)
             {
-                totals.add(&frame, &phone, &clock);
+                // Older frames are not described by any report.
+                if frame.pts_us >= phone.first_pts_us {
+                    totals.add_frame(&frame, &clock);
+                }
             }
+            totals.add_phone(&phone, totals.frames - frames_before);
         }
         totals.report()
     }
 }
 
 impl Totals {
-    fn add(&mut self, frame: &WrittenFrame, phone: &PongTiming, clock: &ClockSample) {
+    fn add_frame(&mut self, frame: &WrittenFrame, clock: &ClockSample) {
         let total_us = diff_us(frame.written_us, frame.pts_us) + clock.offset_us;
         if !PLAUSIBLE_TOTAL_US.contains(&total_us) {
             return;
         }
         self.frames += 1;
-        self.camera_us += i64::from(phone.camera_us);
-        self.encode_us += i64::from(phone.encode_us);
-        self.send_us += i64::from(phone.send_us);
         self.decode_us += diff_us(frame.decoded_us, frame.received_us);
         self.output_us += diff_us(frame.written_us, frame.decoded_us);
         self.total_us += total_us;
@@ -256,19 +270,41 @@ impl Totals {
         self.clock_error_us = self.clock_error_us.max(clock.error_us(frame.written_us));
     }
 
+    /// Adds a phone report of which `frames` frames were just added.
+    fn add_phone(&mut self, phone: &PongTiming, frames: i64) {
+        if frames == 0 {
+            return;
+        }
+        self.phone_mismatch |= frames != i64::from(phone.frames);
+        self.camera_unknown |= phone.camera_us == 0;
+        self.camera_us += frames * i64::from(phone.camera_us);
+        self.encode_us += frames * i64::from(phone.encode_us);
+        self.send_us += frames * i64::from(phone.send_us);
+    }
+
     fn report(&self) -> Option<LatencyBreakdown> {
         if self.frames == 0 {
             return None;
         }
         let average_ms = |sum_us: i64| sum_us as f64 / self.frames as f64 / 1000.0;
-        let measured_us =
-            self.camera_us + self.encode_us + self.send_us + self.decode_us + self.output_us;
+        let phone = (!self.phone_mismatch).then(|| {
+            let until_encoded_us = self.camera_us + self.encode_us;
+            let measured_us = until_encoded_us + self.send_us + self.decode_us + self.output_us;
+            let (camera_ms, encode_us) = if self.camera_unknown {
+                (None, until_encoded_us)
+            } else {
+                (Some(average_ms(self.camera_us)), self.encode_us)
+            };
+            PhoneStages {
+                camera_ms,
+                encode_ms: average_ms(encode_us),
+                send_ms: average_ms(self.send_us),
+                // Can come out slightly negative because of the clock error.
+                network_ms: average_ms(self.total_us - measured_us).max(0.0),
+            }
+        });
         Some(LatencyBreakdown {
-            camera_ms: average_ms(self.camera_us),
-            encode_ms: average_ms(self.encode_us),
-            phone_send_ms: average_ms(self.send_us),
-            // Can come out slightly negative because of the clock error.
-            network_ms: average_ms(self.total_us - measured_us).max(0.0),
+            phone,
             decode_ms: average_ms(self.decode_us),
             output_ms: average_ms(self.output_us),
             total_ms: average_ms(self.total_us),
@@ -291,16 +327,27 @@ mod tests {
     }
 
     /// Sends a ping at `sent` whose trip takes `there` and `back` microseconds. The answer
-    /// describes frames captured up to `last` (PC time).
-    fn pong(tracker: &LatencyTracker, sent: u64, there: u64, back: u64, last: u64) {
+    /// describes `frames` frames captured from `first` to `last` (PC time).
+    fn pong_for(
+        tracker: &LatencyTracker,
+        (sent, there, back): (u64, u64, u64),
+        (first, last, frames): (u64, u64, u32),
+    ) {
         let timing = PongTiming {
             clock_us: phone_time(sent + there),
+            first_pts_us: phone_time(first),
             last_pts_us: phone_time(last),
+            frames,
             camera_us: 12_000,
             encode_us: 8_000,
             send_us: 1_000,
         };
         tracker.on_pong(sent, sent + there + back, timing);
+    }
+
+    /// Like [`pong_for`] with one frame, captured at `captured`.
+    fn pong(tracker: &LatencyTracker, sent: u64, there: u64, back: u64, captured: u64) {
+        pong_for(tracker, (sent, there, back), (captured, captured, 1));
     }
 
     /// A frame captured at `captured` that arrives after 24 ms, decodes in 5 ms, writes in 1 ms.
@@ -321,15 +368,16 @@ mod tests {
             frame(&tracker, PC_START + i * 16_667);
         }
         let last = PC_START + 59 * 16_667;
-        pong(&tracker, last, 1_000, 1_000, last);
+        pong_for(&tracker, (last, 1_000, 1_000), (PC_START, last, 60));
         let report = tracker.take_report().unwrap();
         assert_close(report.total_ms, 30.0);
         assert_close(report.max_total_ms, 30.0);
-        assert_close(report.camera_ms, 12.0);
-        assert_close(report.encode_ms, 8.0);
-        assert_close(report.added_ms(), 18.0);
-        assert_close(report.phone_send_ms, 1.0);
-        assert_close(report.network_ms, 3.0);
+        let phone = report.phone.unwrap();
+        assert_close(phone.camera_ms.unwrap(), 12.0);
+        assert_close(phone.encode_ms, 8.0);
+        assert_close(report.added_ms().unwrap(), 18.0);
+        assert_close(phone.send_ms, 1.0);
+        assert_close(phone.network_ms, 3.0);
         assert_close(report.decode_ms, 5.0);
         assert_close(report.output_ms, 1.0);
         // Half of 2 ms, plus 50 ppm drift over the second between the first frame and the pong.
@@ -348,12 +396,14 @@ mod tests {
         tracker.on_frame_written(pts, second + 199_000, second + 200_000);
         let report = tracker.take_report().unwrap();
         assert_close(report.total_ms, 30.0);
-        assert_close(report.network_ms, 3.0);
+        assert_close(report.phone.unwrap().network_ms, 3.0);
 
         let sent = second + 210_000;
         let timing = PongTiming {
             clock_us: phone_time(sent + 1_000),
+            first_pts_us: pts,
             last_pts_us: pts,
+            frames: 1,
             camera_us: 60_000,
             encode_us: 30_000,
             send_us: 5_000,
@@ -361,8 +411,9 @@ mod tests {
         tracker.on_pong(sent, sent + 2_000, timing);
         let report = tracker.take_report().unwrap();
         assert_close(report.total_ms, 200.0);
-        assert_close(report.camera_ms, 60.0);
-        assert_close(report.network_ms, 5.0);
+        let phone = report.phone.unwrap();
+        assert_close(phone.camera_ms.unwrap(), 60.0);
+        assert_close(phone.network_ms, 5.0);
     }
 
     #[test]
@@ -370,11 +421,53 @@ mod tests {
         let tracker = LatencyTracker::default();
         let last = PC_START + 16_667;
         frame(&tracker, PC_START);
-        pong(&tracker, last, 1_000, 1_000, last);
+        pong_for(&tracker, (last, 1_000, 1_000), (PC_START, last, 2));
         assert_eq!(tracker.take_report(), None);
         // The last frame was dropped on the PC, but a newer one shows that it is not coming.
         frame(&tracker, last + 16_667);
-        assert_close(tracker.take_report().unwrap().total_ms, 30.0);
+        let report = tracker.take_report().unwrap();
+        assert_close(report.total_ms, 30.0);
+        assert_close(report.max_total_ms, 30.0);
+        assert_close(report.decode_ms, 5.0);
+        // The phone's averages include the dropped frame.
+        assert_eq!(report.phone, None);
+        assert_eq!(report.added_ms(), None);
+    }
+
+    #[test]
+    fn frames_the_phone_left_out_are_ignored() {
+        let tracker = LatencyTracker::default();
+        let (left_out, described) = (PC_START, PC_START + 16_667);
+        let pts = phone_time(left_out);
+        tracker.on_decode_start(pts, left_out + 100_000);
+        tracker.on_frame_written(pts, left_out + 199_000, left_out + 200_000);
+        frame(&tracker, described);
+        pong(&tracker, described, 1_000, 1_000, described);
+        let report = tracker.take_report().unwrap();
+        assert_close(report.max_total_ms, 30.0);
+        assert_close(report.phone.unwrap().network_ms, 3.0);
+    }
+
+    #[test]
+    fn an_unknown_camera_time_stays_part_of_encoding() {
+        let tracker = LatencyTracker::default();
+        frame(&tracker, PC_START);
+        let timing = PongTiming {
+            clock_us: phone_time(PC_START + 1_000),
+            first_pts_us: phone_time(PC_START),
+            last_pts_us: phone_time(PC_START),
+            frames: 1,
+            camera_us: 0,
+            encode_us: 20_000,
+            send_us: 1_000,
+        };
+        tracker.on_pong(PC_START, PC_START + 2_000, timing);
+        let report = tracker.take_report().unwrap();
+        assert_eq!(report.added_ms(), None);
+        let phone = report.phone.unwrap();
+        assert_eq!(phone.camera_ms, None);
+        assert_close(phone.encode_ms, 20.0);
+        assert_close(phone.network_ms, 3.0);
     }
 
     #[test]
@@ -422,7 +515,7 @@ mod tests {
         let last = PC_START + 4_000_000;
         frame(&tracker, PC_START);
         frame(&tracker, last);
-        pong(&tracker, last, 1_000, 1_000, last);
+        pong_for(&tracker, (last, 1_000, 1_000), (PC_START, last, 2));
         // The first frame was written 3.972 seconds before the pong arrived.
         assert_close(tracker.take_report().unwrap().clock_error_ms, 1.198);
     }
@@ -437,7 +530,9 @@ mod tests {
         let pts = phone_time(PC_START);
         let timing = PongTiming {
             clock_us: phone_time(PC_START + 4_000),
+            first_pts_us: pts,
             last_pts_us: pts,
+            frames: 1,
             camera_us: 0,
             encode_us: 20_000,
             send_us: 1_000,

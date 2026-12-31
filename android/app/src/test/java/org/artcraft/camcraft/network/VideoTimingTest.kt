@@ -14,6 +14,16 @@ class VideoTimingTest {
         elapsedRealtimeNanos = { (nowUs + sleptUs) * 1_000 },
     )
 
+    /** A report that ends with the frame sent last. */
+    private fun report(
+        cameraUs: Int,
+        encodeUs: Int,
+        sendUs: Int,
+        frames: Int = 1,
+        firstPtsUs: Long = lastPtsUs,
+        clockUs: Long = nowUs,
+    ) = PongTiming(clockUs, firstPtsUs, lastPtsUs, frames, cameraUs, encodeUs, sendUs)
+
     /** Sends a frame whose encoding and sending took the given times and ends now. */
     private fun sendFrame(encodeUs: Long, sendUs: Long, ptsOffsetUs: Long = 0) {
         val encodedUs = nowUs - sendUs
@@ -24,8 +34,10 @@ class VideoTimingTest {
     @Test
     fun `averages frames since the previous report`() {
         sendFrame(encodeUs = 20_000, sendUs = 1_000)
+        val first = lastPtsUs
+        nowUs += 16_667
         sendFrame(encodeUs = 30_000, sendUs = 3_000)
-        assertEquals(PongTiming(nowUs, lastPtsUs, 0, 25_000, 2_000), timing.takeReport())
+        assertEquals(report(0, 25_000, 2_000, frames = 2, firstPtsUs = first), timing.takeReport())
         assertNull(timing.takeReport())
     }
 
@@ -33,14 +45,14 @@ class VideoTimingTest {
     fun `nanoTime timestamps are recognized after the phone has slept`() {
         sleptUs = 3_600_000_000
         sendFrame(encodeUs = 20_000, sendUs = 1_000)
-        assertEquals(PongTiming(nowUs, lastPtsUs, 0, 20_000, 1_000), timing.takeReport())
+        assertEquals(report(0, 20_000, 1_000), timing.takeReport())
     }
 
     @Test
     fun `elapsedRealtime timestamps are recognized after the phone has slept`() {
         sleptUs = 3_600_000_000
         sendFrame(encodeUs = 20_000, sendUs = 1_000, ptsOffsetUs = sleptUs)
-        assertEquals(PongTiming(nowUs + sleptUs, lastPtsUs, 0, 20_000, 1_000), timing.takeReport())
+        assertEquals(report(0, 20_000, 1_000, clockUs = nowUs + sleptUs), timing.takeReport())
     }
 
     @Test
@@ -50,24 +62,67 @@ class VideoTimingTest {
         assertNull(timing.takeReport())
     }
 
+    /** The camera finishes a frame [cameraUs] after capture; it is sent 31 ms later. */
+    private fun captureAndSend(cameraUs: Long, cameraOffsetUs: Long = 0, ptsOffsetUs: Long = 0) {
+        timing.onCameraFrame((nowUs - cameraUs + cameraOffsetUs) * 1_000)
+        nowUs += 31_000
+        sendFrame(encodeUs = cameraUs + 30_000, sendUs = 1_000, ptsOffsetUs = ptsOffsetUs)
+    }
+
     @Test
     fun `camera time is separated from encoding`() {
-        sleptUs = 3_600_000_000
-        timing.onCameraFrame((nowUs - 60_000) * 1_000)
-        timing.onCameraFrame((nowUs + sleptUs - 62_000) * 1_000)
-        timing.onCameraFrame((nowUs - 9_000_000) * 1_000) // implausible
-        sendFrame(encodeUs = 90_000, sendUs = 1_000)
-        assertEquals(PongTiming(nowUs, lastPtsUs, 61_000, 29_000, 1_000), timing.takeReport())
+        captureAndSend(cameraUs = 60_000)
+        val first = lastPtsUs
+        captureAndSend(cameraUs = 62_000)
+        assertEquals(report(61_000, 30_000, 1_000, frames = 2, firstPtsUs = first), timing.takeReport())
+    }
 
+    @Test
+    fun `camera frames are matched even if the encoder timestamps use the other clock`() {
+        sleptUs = 3_600_000_000
+        captureAndSend(cameraUs = 60_000, cameraOffsetUs = sleptUs + 40)
+        assertEquals(report(59_960, 30_040, 1_000), timing.takeReport())
+        captureAndSend(cameraUs = 60_000, ptsOffsetUs = sleptUs)
+        assertEquals(report(60_000, 30_000, 1_000, clockUs = nowUs + sleptUs), timing.takeReport())
+    }
+
+    @Test
+    fun `camera frames that were not sent do not count`() {
+        timing.onCameraFrame((nowUs - 200_000) * 1_000)
+        nowUs += 16_667
+        captureAndSend(cameraUs = 60_000)
+        timing.onCameraFrame((nowUs - 100_000) * 1_000)
+        assertEquals(report(60_000, 30_000, 1_000), timing.takeReport())
+    }
+
+    @Test
+    fun `camera time is unknown unless every frame has one`() {
+        captureAndSend(cameraUs = 60_000)
+        val first = lastPtsUs
+        nowUs += 16_667
         sendFrame(encodeUs = 90_000, sendUs = 1_000)
-        assertEquals("camera samples are not reused", PongTiming(nowUs, lastPtsUs, 0, 90_000, 1_000), timing.takeReport())
+        assertEquals(report(0, 90_000, 1_000, frames = 2, firstPtsUs = first), timing.takeReport())
     }
 
     @Test
     fun `camera time never exceeds the time until the frame was encoded`() {
-        timing.onCameraFrame((nowUs - 95_000) * 1_000)
         sendFrame(encodeUs = 90_000, sendUs = 1_000)
-        assertEquals(PongTiming(nowUs, lastPtsUs, 90_000, 0, 1_000), timing.takeReport())
+        timing.takeReport()
+        val captured = lastPtsUs
+        timing.onCameraFrame(captured * 1_000)
+        timing.onFrameSent(ptsUs = captured, encodedNs = (captured + 90_000) * 1_000)
+        assertEquals(report(90_000, 0, 1_000), timing.takeReport())
+    }
+
+    @Test
+    fun `a report does not span a frame that was left out`() {
+        sleptUs = 3_600_000_000
+        sendFrame(encodeUs = 90_000, sendUs = 1_000)
+        nowUs += 16_667
+        sendFrame(encodeUs = 90_000, sendUs = 1_000, ptsOffsetUs = -9_000_000)
+        nowUs += 16_667
+        sendFrame(encodeUs = 50_000, sendUs = 1_000)
+        assertEquals(report(0, 50_000, 1_000), timing.takeReport())
     }
 
     @Test
@@ -83,7 +138,7 @@ class VideoTimingTest {
     fun `clocks that are effectively equal are still reported`() {
         sleptUs = 400
         sendFrame(encodeUs = 90_000, sendUs = 1_000)
-        assertEquals(PongTiming(nowUs, lastPtsUs, 0, 90_000, 1_000), timing.takeReport())
+        assertEquals(report(0, 90_000, 1_000), timing.takeReport())
     }
 
     @Test
@@ -91,6 +146,6 @@ class VideoTimingTest {
         sleptUs = 3_600_000_000
         sendFrame(encodeUs = 90_000, sendUs = 1_000)
         sendFrame(encodeUs = 30_000, sendUs = 1_000, ptsOffsetUs = sleptUs)
-        assertEquals(PongTiming(nowUs + sleptUs, lastPtsUs, 0, 30_000, 1_000), timing.takeReport())
+        assertEquals(report(0, 30_000, 1_000, clockUs = nowUs + sleptUs), timing.takeReport())
     }
 }
