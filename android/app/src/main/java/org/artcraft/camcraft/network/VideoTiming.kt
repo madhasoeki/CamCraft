@@ -71,8 +71,11 @@ internal class VideoTiming(
     }
 
     /**
-     * Camera time of the frame captured at [capturedUs] (`nanoTime`), or `null` if unknown. The
-     * two timestamps may come from different clocks, so they can differ slightly after conversion.
+     * Camera time of the frame captured at [capturedUs] (`nanoTime`), or `null` if unknown.
+     *
+     * Do not require equal timestamps: Android can convert those of the encoder to another clock,
+     * and then none match once the phone has slept. The tolerance is far below the time between
+     * two frames, so it still identifies one frame.
      */
     private fun cameraTime(capturedUs: Long): Long? {
         for (i in capturedAtUs.indices) {

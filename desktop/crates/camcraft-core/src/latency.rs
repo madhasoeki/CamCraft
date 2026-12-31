@@ -31,6 +31,10 @@ const MAX_FRAMES_IN_DECODER: usize = 16;
 /// A clock difference that moves more than this between pongs means a clock was changed.
 const CLOCK_JUMP_US: i64 = 100_000;
 
+/// Larger clock differences or round trips (over 30,000 years) are nonsense from the phone.
+/// Rejecting them also keeps the arithmetic below from overflowing.
+const MAX_CLOCK_US: i64 = 1 << 60;
+
 /// Totals outside this range mean that the frame timestamps do not use the reported clock.
 const PLAUSIBLE_TOTAL_US: std::ops::Range<i64> = -100_000..10_000_000;
 
@@ -158,11 +162,15 @@ impl LatencyTracker {
     /// Records a pong for the ping sent at `sent_us`, both in PC time.
     pub fn on_pong(&self, sent_us: u64, received_us: u64, timing: PongTiming) {
         let rtt_us = diff_us(received_us, sent_us);
-        if rtt_us < 0 {
+        if !(0..=MAX_CLOCK_US).contains(&rtt_us) {
+            return;
+        }
+        let offset_us = diff_us(timing.clock_us, sent_us).saturating_sub(rtt_us / 2);
+        if !(-MAX_CLOCK_US..=MAX_CLOCK_US).contains(&offset_us) {
             return;
         }
         let sample = ClockSample {
-            offset_us: diff_us(timing.clock_us, sent_us) - rtt_us / 2,
+            offset_us,
             rtt_us,
             received_us,
         };
@@ -258,7 +266,7 @@ impl State {
 
 impl Totals {
     fn add_frame(&mut self, frame: &WrittenFrame, clock: &ClockSample) {
-        let total_us = diff_us(frame.written_us, frame.pts_us) + clock.offset_us;
+        let total_us = diff_us(frame.written_us, frame.pts_us).saturating_add(clock.offset_us);
         if !PLAUSIBLE_TOTAL_US.contains(&total_us) {
             return;
         }
@@ -544,6 +552,44 @@ mod tests {
         let report = tracker.take_report().unwrap();
         assert_close(report.total_ms, 30.0);
         assert_close(report.clock_error_ms, 4.001);
+    }
+
+    #[test]
+    fn nonsense_from_the_phone_is_rejected_without_overflow() {
+        let tracker = LatencyTracker::default();
+        pong(&tracker, PC_START, 1_000, 1_000, PC_START);
+        let timing = |clock_us| PongTiming {
+            clock_us,
+            first_pts_us: 0,
+            last_pts_us: 0,
+            frames: 1,
+            camera_us: u32::MAX,
+            encode_us: u32::MAX,
+            send_us: u32::MAX,
+        };
+        for clock_us in [
+            PC_START + (1 << 63),
+            PC_START + (1 << 63) - 1,
+            PC_START + (1 << 62),
+            u64::MAX,
+        ] {
+            tracker.on_pong(PC_START, PC_START + 2, timing(clock_us));
+        }
+        // The phone also returns the time of the ping.
+        for sent_us in [0, u64::MAX, PC_START + (1 << 63), PC_START + (1 << 63) + 1] {
+            tracker.on_pong(sent_us, PC_START, timing(phone_time(PC_START)));
+        }
+        for pts_us in [0, 1 << 63, u64::MAX] {
+            tracker.on_decode_start(pts_us, PC_START);
+            tracker.on_frame_written(pts_us, PC_START, PC_START);
+            let _ = tracker.take_report();
+        }
+
+        let tracker = LatencyTracker::default();
+        pong(&tracker, PC_START, 1_000, 1_000, PC_START);
+        tracker.on_pong(PC_START, PC_START + 2, timing(PC_START + (1 << 63)));
+        frame(&tracker, PC_START);
+        assert_close(tracker.take_report().unwrap().total_ms, 30.0);
     }
 
     #[test]
