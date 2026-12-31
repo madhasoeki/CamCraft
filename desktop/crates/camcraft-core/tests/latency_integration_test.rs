@@ -1,5 +1,6 @@
 //! Measures latency through a real socket and decoder against a phone with an unrelated clock.
 
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -12,6 +13,7 @@ use camcraft_core::decoder::{
     DecoderOptions, DecoderSender, LIVE_DECODER_QUEUE_CAPACITY, LowLatencyWorkerOptions,
     PreviewRuntimeControl, spawn_decoder_worker_optimized,
 };
+use camcraft_core::vcam::{VcamError, VirtualCameraSink};
 use camcraft_protocol::{Packet, PacketType, PongTiming};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -29,6 +31,37 @@ const IDR_64X64: &[u8] = &[
 ];
 
 const ENCODE_US: u64 = 20_000;
+
+/// Virtual camera that accepts or refuses every frame.
+struct TestCamera {
+    works: bool,
+}
+
+impl VirtualCameraSink for TestCamera {
+    fn open(&mut self) -> Result<(), VcamError> {
+        Ok(())
+    }
+
+    fn write_frame(&mut self, _: u32, _: u32, _: &[u8]) -> Result<(), VcamError> {
+        if self.works {
+            Ok(())
+        } else {
+            Err(std::io::Error::other("camera is gone").into())
+        }
+    }
+
+    fn close(&mut self) -> Result<(), VcamError> {
+        Ok(())
+    }
+
+    fn is_open(&self) -> bool {
+        true
+    }
+
+    fn device_path(&self) -> &Path {
+        Path::new("/dev/test_camera")
+    }
+}
 
 /// The phone counts from its last boot, not from 1970.
 fn phone_clock_us() -> u64 {
@@ -55,17 +88,20 @@ async fn run_phone(listener: TcpListener, reports_timing: bool) {
     let config = Packet::video_config(phone_clock_us(), Bytes::from_static(SPS_PPS_64X64));
     let mut out = BytesMut::new();
     config.encode(&mut out);
+    let mut last_pts_us = 0;
     let mut frames = tokio::time::interval(Duration::from_millis(16));
     loop {
         tokio::select! {
             _ = frames.tick() => {
                 let captured_us = phone_clock_us() - ENCODE_US;
+                last_pts_us = captured_us;
                 Packet::video_frame(1, captured_us, Bytes::from_static(IDR_64X64)).encode(&mut out);
             }
             Some(ping_pts) = ping_rx.recv() => {
                 let pong = if reports_timing {
                     let timing = PongTiming {
                         clock_us: phone_clock_us(),
+                        last_pts_us,
                         camera_us: 15_000,
                         encode_us: ENCODE_US as u32 - 15_000,
                         send_us: 0,
@@ -85,7 +121,7 @@ async fn run_phone(listener: TcpListener, reports_timing: bool) {
 }
 
 /// Receives the stream like the CLI does and returns the statistics of the second full second.
-async fn receive(reports_timing: bool) -> StreamStats {
+async fn receive(reports_timing: bool, camera: Option<TestCamera>) -> StreamStats {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut config = ClientConfig::new(listener.local_addr().unwrap().to_string());
     config.ping_interval = Duration::from_millis(50);
@@ -94,7 +130,7 @@ async fn receive(reports_timing: bool) -> StreamStats {
     let (decoder, decoder_rx) = DecoderSender::new_with_capacity(LIVE_DECODER_QUEUE_CAPACITY);
     let worker = spawn_decoder_worker_optimized(
         decoder_rx,
-        None,
+        camera.map(|c| Box::new(c) as Box<dyn VirtualCameraSink>),
         LowLatencyWorkerOptions {
             preview_tx: None,
             preview_recycle_rx: None,
@@ -148,7 +184,10 @@ async fn receive(reports_timing: bool) -> StreamStats {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn measures_latency_across_unrelated_clocks() {
-    let latency = receive(true).await.latency.expect("latency is measured");
+    let latency = receive(true, Some(TestCamera { works: true }))
+        .await
+        .latency
+        .expect("latency is measured");
     let stages = latency.camera_ms
         + latency.encode_ms
         + latency.phone_send_ms
@@ -168,7 +207,14 @@ async fn measures_latency_across_unrelated_clocks() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_without_timing_streams_with_unknown_latency() {
-    let stats = receive(false).await;
+    let stats = receive(false, Some(TestCamera { works: true })).await;
     assert!(stats.total_frames > 0);
     assert_eq!(stats.latency, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn latency_is_unknown_when_no_frame_reaches_a_virtual_camera() {
+    assert_eq!(receive(true, None).await.latency, None);
+    let broken = Some(TestCamera { works: false });
+    assert_eq!(receive(true, broken).await.latency, None);
 }
