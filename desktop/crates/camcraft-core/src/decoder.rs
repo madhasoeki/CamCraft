@@ -1935,16 +1935,17 @@ fn spawn_decoder_worker_inner(
                                         decoded_count += 1;
                                         last_dims = (width, height);
                                         in_standby = false;
-                                        if let Some(vcam_sink) = sink.as_mut()
-                                            && let Err(e) =
-                                                vcam_sink.write_frame(width, height, yuv420p)
+                                        let Some(vcam_sink) = sink.as_mut() else {
+                                            return;
+                                        };
+                                        if let Err(e) =
+                                            vcam_sink.write_frame(width, height, yuv420p)
                                         {
                                             warn!(
                                                 error = %e,
                                                 "Failed to write frame to virtual camera sink"
                                             );
-                                        }
-                                        if let Some(latency) = latency {
+                                        } else if let Some(latency) = latency {
                                             latency.on_frame_written(
                                                 frame_pts_us,
                                                 decoded_us,

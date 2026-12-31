@@ -8,8 +8,7 @@ import org.artcraft.camcraft.protocol.PongTiming
  *
  * Cameras stamp frames with one of two clocks: `System.nanoTime()`, or `elapsedRealtimeNanos()`,
  * which also counts deep sleep. CameraX does not say which one the encoder receives, so it is
- * detected: a frame cannot be encoded before it was captured, and a timestamp that is ahead of
- * `nanoTime()` must therefore come from the other clock.
+ * detected from which clock gives a plausible age. If both do, the frame is left out.
  *
  * [onCameraFrame] runs on a camera thread, [onFrameSent] on the video writer thread, and
  * [takeReport] on the packet reader thread.
@@ -19,6 +18,7 @@ internal class VideoTiming(
     private val elapsedRealtimeNanos: () -> Long = SystemClock::elapsedRealtimeNanos,
 ) {
     private var usesElapsedRealtime = false
+    private var lastPtsUs = 0L
     private var frames = 0L
     private var encodeSumUs = 0L
     private var sendSumUs = 0L
@@ -28,28 +28,48 @@ internal class VideoTiming(
     /** Records that the camera just finished the frame it had stamped with [timestampNs]. */
     @Synchronized
     fun onCameraFrame(timestampNs: Long) {
-        var cameraUs = (nanoTime() - timestampNs) / 1_000
-        if (cameraUs < 0) cameraUs = (elapsedRealtimeNanos() - timestampNs) / 1_000
-        if (cameraUs !in 0..MAX_ENCODE_US) return
+        val now = nanoTime()
+        val sleptUs = sleptUs(now)
+        val age = frameAge(now / 1_000 - timestampNs / 1_000, sleptUs) ?: return
         cameraFrames++
-        cameraSumUs += cameraUs
+        cameraSumUs += age
     }
 
     /** Records a frame that was captured at [ptsUs], encoded at [encodedNs] (`nanoTime`), and just sent. */
     @Synchronized
     fun onFrameSent(ptsUs: Long, encodedNs: Long) {
         val now = nanoTime()
-        var encodeUs = encodedNs / 1_000 - ptsUs
-        val elapsedRealtime = encodeUs < 0
-        if (elapsedRealtime) {
-            encodeUs += (elapsedRealtimeNanos() - now) / 1_000
+        val sleptUs = sleptUs(now)
+        val nanoTimeAge = encodedNs / 1_000 - ptsUs
+        val encodeUs = frameAge(nanoTimeAge, sleptUs) ?: return
+        val elapsedRealtime = encodeUs != nanoTimeAge
+        if (elapsedRealtime != usesElapsedRealtime) {
+            // One report can describe only one clock.
+            clear()
+            usesElapsedRealtime = elapsedRealtime
         }
-        // Neither clock fits: report nothing rather than something wrong.
-        if (encodeUs !in 0..MAX_ENCODE_US) return
-        usesElapsedRealtime = elapsedRealtime
+        lastPtsUs = ptsUs
         frames++
         encodeSumUs += encodeUs
         sendSumUs += (now - encodedNs) / 1_000
+    }
+
+    /** How far `elapsedRealtimeNanos()` is ahead of `nanoTime()`; 0 if they are effectively equal. */
+    private fun sleptUs(nowNs: Long): Long {
+        val slept = (elapsedRealtimeNanos() - nowNs) / 1_000
+        return if (slept < SAME_CLOCK_US) 0 else slept
+    }
+
+    /** Age of a frame by the only clock that fits, or `null` if none or both do. */
+    private fun frameAge(nanoTimeAgeUs: Long, sleptUs: Long): Long? {
+        val byNanoTime = nanoTimeAgeUs in 0..MAX_AGE_US
+        val byElapsedRealtime = nanoTimeAgeUs + sleptUs in 0..MAX_AGE_US
+        return when {
+            sleptUs == 0L -> nanoTimeAgeUs.takeIf { byNanoTime }
+            byNanoTime == byElapsedRealtime -> null
+            byNanoTime -> nanoTimeAgeUs
+            else -> nanoTimeAgeUs + sleptUs
+        }
     }
 
     /** Current video clock and averages since the previous report, or `null` if no frame was sent. */
@@ -60,19 +80,27 @@ internal class VideoTiming(
         val cameraUs = if (cameraFrames == 0L) 0 else minOf(cameraSumUs / cameraFrames, untilEncodedUs)
         val report = PongTiming(
             clockUs = (if (usesElapsedRealtime) elapsedRealtimeNanos() else nanoTime()) / 1_000,
+            lastPtsUs = lastPtsUs,
             cameraUs = cameraUs.toInt(),
             encodeUs = (untilEncodedUs - cameraUs).toInt(),
             sendUs = (sendSumUs / frames).coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),
         )
+        clear()
+        return report
+    }
+
+    private fun clear() {
         frames = 0
         encodeSumUs = 0
         sendSumUs = 0
         cameraFrames = 0
         cameraSumUs = 0
-        return report
     }
 
     private companion object {
-        const val MAX_ENCODE_US = 5_000_000L
+        const val MAX_AGE_US = 5_000_000L
+
+        /** Clocks this close make no visible difference. */
+        const val SAME_CLOCK_US = 1_000L
     }
 }

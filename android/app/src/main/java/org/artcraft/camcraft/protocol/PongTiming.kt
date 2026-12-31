@@ -9,6 +9,8 @@ import java.nio.ByteBuffer
 data class PongTiming(
     /** Current time of the clock that stamps video frames, in microseconds. */
     val clockUs: Long,
+    /** Timestamp of the newest frame in the averages below, which start after the previous report. */
+    val lastPtsUs: Long,
     /** Average time from camera timestamp until the camera finished the frame, or 0 if unknown. */
     val cameraUs: Int,
     /** Average time from there to the encoded frame. */
@@ -16,11 +18,11 @@ data class PongTiming(
     /** Average time from encoded frame to finished socket write. */
     val sendUs: Int,
 ) {
-    /** Encodes the 20 payload bytes in network byte order. */
+    /** Encodes the 28 payload bytes in network byte order. */
     fun toPayload(): ByteArray =
-        ByteBuffer.allocate(SIZE_BYTES).putLong(clockUs).putInt(cameraUs).putInt(encodeUs).putInt(sendUs).array()
+        ByteBuffer.allocate(SIZE_BYTES).putLong(clockUs).putLong(lastPtsUs).putInt(cameraUs).putInt(encodeUs).putInt(sendUs).array()
 
     companion object {
-        const val SIZE_BYTES = 20
+        const val SIZE_BYTES = 28
     }
 }
