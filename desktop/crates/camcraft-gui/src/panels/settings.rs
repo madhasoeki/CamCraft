@@ -47,7 +47,24 @@ pub(crate) fn render_settings_screen(app: &mut CamCraftApp, ui: &mut egui::Ui) {
                 }
             });
         });
+        section(ui, "Licenses", render_font_license);
     });
+}
+
+/// Shows the license from inside the app. Older versions of the updater only install the programs
+/// and leave out the license file next to them.
+fn render_font_license(ui: &mut egui::Ui) {
+    const LICENSE: &str = include_str!("../../assets/fonts/OFL-Inter.txt");
+    let id = egui::Id::unique("show_font_license");
+    let mut show = ui.data(|data| data.get_temp(id).unwrap_or(false));
+    let action = if show { "Hide" } else { "Show" };
+    if action_row(ui, "Inter font, SIL Open Font License 1.1", action, false) {
+        show = !show;
+        ui.data_mut(|data| data.insert_temp(id, show));
+    }
+    if show {
+        theme::caption(ui, LICENSE, COLOR_TEXT_SECONDARY);
+    }
 }
 
 fn section(ui: &mut egui::Ui, title: &str, add_contents: impl FnOnce(&mut egui::Ui)) {

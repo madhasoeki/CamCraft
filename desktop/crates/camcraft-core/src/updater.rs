@@ -1312,6 +1312,8 @@ where
         }
     }
 
+    install_font_license(&staging.path, exe_dir);
+
     info!(version = %release.version, sibling_updated, "Installed CamCraft desktop update");
     Ok(InstallOutcome {
         version: release.version.clone(),
@@ -1319,6 +1321,19 @@ where
         sibling_updated,
         action: InstallAction::ReplacedInPlace,
     })
+}
+
+/// License of the font inside the GUI. It has to come with every copy of the app.
+const FONT_LICENSE_FILE: &str = "OFL-Inter.txt";
+
+/// Puts the font license next to the updated programs. Archives of older versions have none.
+fn install_font_license(staging_dir: &Path, install_dir: &Path) {
+    let staged = staging_dir.join(FONT_LICENSE_FILE);
+    if staged.exists()
+        && let Err(err) = fs::rename(&staged, install_dir.join(FONT_LICENSE_FILE))
+    {
+        warn!(error = %err, file = FONT_LICENSE_FILE, "Failed to update the font license");
+    }
 }
 
 fn copy_reader_with_limit<R: Read>(
@@ -1343,7 +1358,9 @@ fn copy_reader_with_limit<R: Read>(
         out.write_all(&buf[..n])?;
     }
     out.flush()?;
-    set_executable_permissions(dest)?;
+    if dest.file_name() != Some(OsStr::new(FONT_LICENSE_FILE)) {
+        set_executable_permissions(dest)?;
+    }
     Ok(())
 }
 
@@ -1369,7 +1386,7 @@ fn extract_binaries_from_zip(archive_path: &Path, staging_dir: &Path) -> Result<
         };
         if !matches!(
             file_name.as_str(),
-            "camcraft-gui.exe" | "camcraft-cli.exe" | "camcraft_vcam_dshow.dll"
+            "camcraft-gui.exe" | "camcraft-cli.exe" | "camcraft_vcam_dshow.dll" | FONT_LICENSE_FILE
         ) {
             continue;
         }
@@ -1403,7 +1420,10 @@ fn extract_binaries_from_tar_gz(
         let Some(name) = file_name else {
             continue;
         };
-        if name != "camcraft-gui" && name != "camcraft-cli" {
+        if !matches!(
+            name.as_str(),
+            "camcraft-gui" | "camcraft-cli" | FONT_LICENSE_FILE
+        ) {
             continue;
         }
 
@@ -2106,6 +2126,45 @@ mod tests {
         assert_eq!(fs::read(&expected_deb_path).unwrap(), deb_bytes);
     }
 
+    #[test]
+    fn tar_update_brings_the_font_license_along() {
+        let tmp = TempDirCleanup::new("camcraft-tar-license-test");
+        let archive_path = tmp.0.join("camcraft.tar.gz");
+        let staging_dir = tmp.0.join("staging");
+        let install_dir = tmp.0.join("install");
+        fs::create_dir_all(&staging_dir).unwrap();
+        fs::create_dir_all(&install_dir).unwrap();
+
+        let gz = flate2::write::GzEncoder::new(
+            File::create(&archive_path).unwrap(),
+            flate2::Compression::fast(),
+        );
+        let mut builder = tar::Builder::new(gz);
+        for name in ["camcraft-gui", FONT_LICENSE_FILE, "README.md"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(name.len() as u64);
+            header.set_mode(0o644);
+            builder
+                .append_data(&mut header, format!("camcraft/{name}"), name.as_bytes())
+                .unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap();
+
+        extract_binaries_from_tar_gz(&archive_path, &staging_dir).unwrap();
+        assert!(staging_dir.join("camcraft-gui").exists());
+        assert!(!staging_dir.join("README.md").exists());
+
+        // The version that is being replaced may not have the file yet.
+        install_font_license(&staging_dir, &install_dir);
+        assert_eq!(
+            fs::read(install_dir.join(FONT_LICENSE_FILE)).unwrap(),
+            FONT_LICENSE_FILE.as_bytes()
+        );
+        // An archive without the license changes nothing.
+        install_font_license(&staging_dir, &install_dir);
+        assert!(install_dir.join(FONT_LICENSE_FILE).exists());
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn extract_binaries_from_zip_extracts_exes_and_dll() {
@@ -2134,6 +2193,10 @@ mod tests {
                 .unwrap();
             writer.write_all(b"dll-bytes").unwrap();
             writer
+                .start_file("camcraft-desktop/OFL-Inter.txt", opts)
+                .unwrap();
+            writer.write_all(b"font-license").unwrap();
+            writer
                 .start_file("camcraft-desktop/README.txt", opts)
                 .unwrap();
             writer.write_all(b"ignored-readme").unwrap();
@@ -2153,6 +2216,10 @@ mod tests {
         assert_eq!(
             fs::read(staging_dir.join("camcraft_vcam_dshow.dll")).unwrap(),
             b"dll-bytes"
+        );
+        assert_eq!(
+            fs::read(staging_dir.join(FONT_LICENSE_FILE)).unwrap(),
+            b"font-license"
         );
         assert!(!staging_dir.join("README.txt").exists());
     }

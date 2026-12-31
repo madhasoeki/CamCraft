@@ -137,6 +137,9 @@ struct StreamEdits {
     in_flight: Option<(StreamPresetSnapshot, Instant)>,
     /// What the user picked after that, and when it last changed.
     edit: Option<(StreamPresetSnapshot, Instant)>,
+    /// The phone never answered the last command, so nobody knows whether it uses `applied`.
+    /// The next choice is sent even if it looks unchanged.
+    unconfirmed: bool,
 }
 
 impl StreamEdits {
@@ -149,6 +152,9 @@ impl StreamEdits {
 
     /// Whether the user has picked something that was not sent yet.
     fn has_newer_choice(&self, current: &StreamPresetSnapshot) -> bool {
+        if self.unconfirmed {
+            return true;
+        }
         let known = self.in_flight.as_ref().map(|(preset, _)| preset);
         known
             .or(self.applied.as_ref())
@@ -186,6 +192,7 @@ impl StreamEdits {
                     .clone()
                     .map_or(StreamEditStep::Nothing, StreamEditStep::Revert);
             }
+            self.unconfirmed = true;
         }
 
         let Some((_, changed_at)) = &self.edit else {
@@ -199,6 +206,7 @@ impl StreamEdits {
             return StreamEditStep::Wait(STREAM_SETTLE_DURATION - settled);
         }
         self.edit = None;
+        self.unconfirmed = false;
         self.in_flight = Some((current.clone(), now));
         StreamEditStep::Send
     }
@@ -212,14 +220,17 @@ impl StreamEdits {
     ) -> Option<StreamPresetSnapshot> {
         let newer = self.has_newer_choice(current);
         // The old settings in a good answer belong to an earlier command, such as zoom.
-        let about_older_command = ok && (reported.is_none() || reported == self.applied);
+        let sent = self.in_flight.as_ref().map(|(preset, _)| preset);
+        let about_older_command =
+            ok && (reported.is_none() || (reported == self.applied && reported.as_ref() != sent));
         if reported.is_some() {
             self.applied = reported;
         }
-        if self.in_flight.is_some() && about_older_command {
+        if (self.in_flight.is_some() || self.unconfirmed) && about_older_command {
             return None;
         }
         self.in_flight = None;
+        self.unconfirmed = false;
         if newer { None } else { self.applied.clone() }
     }
 }
@@ -1479,6 +1490,44 @@ mod tests {
         assert_eq!(
             send().step(&preset(20), false, sent_at + STREAM_ANSWER_TIMEOUT),
             StreamEditStep::Revert(preset(12))
+        );
+    }
+
+    #[test]
+    fn choice_that_outlives_the_timeout_is_sent_even_if_it_was_in_use_before() {
+        let start = Instant::now();
+        let sent_at = start + STREAM_SETTLE_DURATION;
+        let timeout = sent_at + STREAM_ANSWER_TIMEOUT;
+        let hold_until_timeout = || {
+            let mut edits = edits_with_applied(12);
+            edits.step(&preset(20), false, start);
+            edits.step(&preset(20), false, sent_at);
+            // Back to the old value, with the slider still held when the wait ends.
+            assert_eq!(
+                edits.step(&preset(12), true, timeout),
+                StreamEditStep::Nothing
+            );
+            edits
+        };
+
+        let mut edits = hold_until_timeout();
+        let released = timeout + STREAM_SETTLE_DURATION;
+        assert_eq!(
+            edits.step(&preset(12), false, released),
+            StreamEditStep::Send
+        );
+        assert_eq!(
+            edits.answer(true, Some(preset(12)), &preset(12)),
+            Some(preset(12))
+        );
+        assert!(edits.in_flight.is_none());
+
+        // A late answer settles what the phone uses, and the choice still goes out.
+        let mut edits = hold_until_timeout();
+        assert_eq!(edits.answer(true, Some(preset(20)), &preset(12)), None);
+        assert_eq!(
+            edits.step(&preset(12), false, released),
+            StreamEditStep::Send
         );
     }
 
