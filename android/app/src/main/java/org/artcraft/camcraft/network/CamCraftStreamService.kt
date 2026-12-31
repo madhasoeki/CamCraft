@@ -363,6 +363,9 @@ class CamCraftStreamService : Service() {
                 onResolutionAdjustmentFailed = { sessionId, cameraConfigId, cameraId, reason ->
                     handleEncoderResolutionAdjustmentFailed(sessionId, cameraConfigId, cameraId, reason)
                 },
+                onCameraFrame = { sessionId, timestampNs ->
+                    activeSession?.takeIf { it.sessionId == sessionId }?.videoTiming?.onCameraFrame(timestampNs)
+                },
             )
             cameraStreamManager = manager
             pendingPreviewView?.get()?.let { previewView ->

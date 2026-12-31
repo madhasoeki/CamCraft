@@ -28,8 +28,11 @@ const PLAUSIBLE_TOTAL_US: std::ops::Range<i64> = -100_000..10_000_000;
 /// Average latency per stage since the previous report, in milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LatencyBreakdown {
-    /// Camera timestamp to encoded frame: exposure, image processing, and H.264 encoding.
-    pub capture_encode_ms: f64,
+    /// Camera timestamp until the camera finished the frame: exposure and image processing.
+    /// Zero if the phone cannot tell; `encode_ms` then includes it.
+    pub camera_ms: f64,
+    /// Finished camera frame to encoded frame.
+    pub encode_ms: f64,
     /// Encoded frame to socket write on the phone, including its send queue.
     pub phone_send_ms: f64,
     /// Socket write on the phone to arrival at the decoder queue on this PC.
@@ -44,6 +47,14 @@ pub struct LatencyBreakdown {
     pub max_total_ms: f64,
     /// Largest possible error of `network_ms`, `total_ms`, and `max_total_ms`.
     pub clock_error_ms: f64,
+}
+
+impl LatencyBreakdown {
+    /// Latency added after the camera, which is what the targets in `docs/PRD.md` limit.
+    #[must_use]
+    pub fn added_ms(&self) -> f64 {
+        self.total_ms - self.camera_ms
+    }
 }
 
 /// Collects latency samples of one connection. Clones share the same data.
@@ -168,14 +179,16 @@ impl LatencyTracker {
             return None;
         }
         let average_ms = |sum_us: i64| sum_us as f64 / totals.frames as f64 / 1000.0;
-        let capture_encode_ms = f64::from(phone.encode_us) / 1000.0;
+        let camera_ms = f64::from(phone.camera_us) / 1000.0;
+        let encode_ms = f64::from(phone.encode_us) / 1000.0;
         let phone_send_ms = f64::from(phone.send_us) / 1000.0;
         let decode_ms = average_ms(totals.decode_us);
         let output_ms = average_ms(totals.output_us);
         let total_ms = average_ms(totals.total_us);
-        let measured_ms = capture_encode_ms + phone_send_ms + decode_ms + output_ms;
+        let measured_ms = camera_ms + encode_ms + phone_send_ms + decode_ms + output_ms;
         Some(LatencyBreakdown {
-            capture_encode_ms,
+            camera_ms,
+            encode_ms,
             phone_send_ms,
             // Can come out slightly negative because of the clock error.
             network_ms: (total_ms - measured_ms).max(0.0),
@@ -213,7 +226,8 @@ mod tests {
     fn timing(clock_us: u64) -> PongTiming {
         PongTiming {
             clock_us,
-            encode_us: 20_000,
+            camera_us: 12_000,
+            encode_us: 8_000,
             send_us: 1_000,
         }
     }
@@ -245,7 +259,9 @@ mod tests {
         let report = tracker.take_report().unwrap();
         assert_close(report.total_ms, 30.0);
         assert_close(report.max_total_ms, 30.0);
-        assert_close(report.capture_encode_ms, 20.0);
+        assert_close(report.camera_ms, 12.0);
+        assert_close(report.encode_ms, 8.0);
+        assert_close(report.added_ms(), 18.0);
         assert_close(report.phone_send_ms, 1.0);
         assert_close(report.network_ms, 3.0);
         assert_close(report.decode_ms, 5.0);

@@ -187,14 +187,19 @@ pub fn decode_latency_color(decode_ms: f32) -> Color32 {
     }
 }
 
-/// Maps total latency (ms) to green within the target (35 ms over USB, 60 ms over Wi-Fi), amber up
-/// to twice the target, and red beyond.
+/// Latency target from `docs/PRD.md`, not counting the camera itself.
 #[must_use]
-pub fn total_latency_color(total_ms: f64, wifi: bool) -> Color32 {
-    let target_ms = if wifi { 60.0 } else { 35.0 };
-    if total_ms <= target_ms {
+pub const fn latency_target_ms(wifi: bool) -> f64 {
+    if wifi { 60.0 } else { 35.0 }
+}
+
+/// Maps latency added after the camera (ms) to green within the target, amber up to twice the
+/// target, and red beyond.
+#[must_use]
+pub fn added_latency_color(added_ms: f64, target_ms: f64) -> Color32 {
+    if added_ms <= target_ms {
         COLOR_STATUS_EMERALD
-    } else if total_ms <= target_ms * 2.0 {
+    } else if added_ms <= target_ms * 2.0 {
         COLOR_STATUS_AMBER
     } else {
         COLOR_STATUS_ROSE
@@ -1065,11 +1070,26 @@ mod tests {
     }
 
     #[test]
-    fn total_latency_color_uses_the_target_of_the_connection() {
-        assert_eq!(total_latency_color(35.0, false), COLOR_STATUS_EMERALD);
-        assert_eq!(total_latency_color(50.0, false), COLOR_STATUS_AMBER);
-        assert_eq!(total_latency_color(50.0, true), COLOR_STATUS_EMERALD);
-        assert_eq!(total_latency_color(71.0, false), COLOR_STATUS_ROSE);
-        assert_eq!(total_latency_color(121.0, true), COLOR_STATUS_ROSE);
+    fn added_latency_color_uses_the_target_of_the_connection() {
+        assert_eq!(
+            added_latency_color(35.0, latency_target_ms(false)),
+            COLOR_STATUS_EMERALD
+        );
+        assert_eq!(
+            added_latency_color(50.0, latency_target_ms(false)),
+            COLOR_STATUS_AMBER
+        );
+        assert_eq!(
+            added_latency_color(50.0, latency_target_ms(true)),
+            COLOR_STATUS_EMERALD
+        );
+        assert_eq!(
+            added_latency_color(71.0, latency_target_ms(false)),
+            COLOR_STATUS_ROSE
+        );
+        assert_eq!(
+            added_latency_color(121.0, latency_target_ms(true)),
+            COLOR_STATUS_ROSE
+        );
     }
 }

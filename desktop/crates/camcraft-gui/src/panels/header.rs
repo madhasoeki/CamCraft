@@ -12,21 +12,25 @@ use crate::{CamCraftApp, ConnectionStatus};
 use super::separator_dot;
 
 /// Explains the total latency stage by stage.
-fn latency_details(latency: &LatencyBreakdown, rtt_ms: f64) -> String {
+fn latency_details(latency: &LatencyBreakdown, rtt_ms: f64, target_ms: f64) -> String {
     format!(
-        "Camera and encoding  {:.1} ms\n\
+        "Camera               {:.1} ms\n\
+         Encoding             {:.1} ms\n\
          Sending from phone   {:.1} ms\n\
          Network              {:.1} ms\n\
          Decoding             {:.1} ms\n\
          Virtual camera       {:.1} ms\n\
+         Total without camera {:.1} ms (target {target_ms:.0} ms)\n\n\
          Slowest frame        {:.1} ms\n\
          Round trip (RTT)     {rtt_ms:.1} ms\n\n\
          Accurate to ±{:.1} ms. Does not include the app that shows the camera or your monitor.",
-        latency.capture_encode_ms,
+        latency.camera_ms,
+        latency.encode_ms,
         latency.phone_send_ms,
         latency.network_ms,
         latency.decode_ms,
         latency.output_ms,
+        latency.added_ms(),
         latency.max_total_ms,
         latency.clock_error_ms,
     )
@@ -125,14 +129,15 @@ pub(crate) fn render_telemetry_bar(app: &mut CamCraftApp, ui: &mut egui::Ui) {
 
                 if let Some(latency) = &app.stats.latency {
                     let wifi = app.status == ConnectionStatus::Connected(ConnectionMode::Wifi);
-                    let color = theme::total_latency_color(latency.total_ms, wifi);
+                    let target_ms = theme::latency_target_ms(wifi);
+                    let color = theme::added_latency_color(latency.added_ms(), target_ms);
                     ui.label(
                         egui::RichText::new(format!("Latency {:.0} ms", latency.total_ms))
                             .color(color)
                             .monospace(),
                     )
                     .on_hover_text(
-                        egui::RichText::new(latency_details(latency, app.stats.rtt_ms)).monospace(),
+                        egui::RichText::new(latency_details(latency, app.stats.rtt_ms, target_ms)).monospace(),
                     );
                 } else {
                     ui.label(
