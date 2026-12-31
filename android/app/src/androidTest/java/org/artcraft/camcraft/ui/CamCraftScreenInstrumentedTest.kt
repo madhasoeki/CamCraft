@@ -1,11 +1,11 @@
 package org.artcraft.camcraft.ui
 
-import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.util.concurrent.atomic.AtomicInteger
@@ -28,7 +28,7 @@ class CamCraftScreenInstrumentedTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun listeningStateDisplaysWifiEndpointAndOpensPairingQrDialog() {
+    fun waitingScreenLeadsToTheAddressOfThisPhone() {
         composeRule.setContent {
             CamCraftTheme {
                 CamCraftScreen(
@@ -41,14 +41,15 @@ class CamCraftScreenInstrumentedTest {
             }
         }
 
-        // Shown both in the header and in the large card.
-        val endpoints = composeRule.onAllNodesWithText("192.168.1.42:9876").assertCountEquals(2)
-        endpoints[0].assertIsDisplayed()
-        endpoints[1].assertIsDisplayed()
-        composeRule.onNodeWithText("Show Pairing QR Code").assertIsDisplayed().performClick()
-        composeRule.onNodeWithText("Wi-Fi Pairing QR Code").assertIsDisplayed()
-        composeRule.onNodeWithText("camcraft://192.168.1.42:9876", substring = true)
+        composeRule.onNodeWithText("USB or Wi-Fi, 192.168.1.42").assertIsDisplayed()
+        composeRule.onNodeWithText("PC cannot find this phone?").performClick()
+        composeRule.onNodeWithText("192.168.1.42:9876").assertIsDisplayed()
+        composeRule.onNodeWithText("Copy").performClick()
+        composeRule.onNodeWithContentDescription("QR code with the address of this phone")
+            .performScrollTo()
             .assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.onNodeWithText("Waiting for your PC").assertIsDisplayed()
     }
 
     @Test
@@ -87,8 +88,8 @@ class CamCraftScreenInstrumentedTest {
             }
         }
 
-        composeRule.onNodeWithText("PCs 1").performClick()
-        composeRule.onNodeWithText("Remove").performClick()
+        composeRule.onNodeWithContentDescription("Settings").performClick()
+        composeRule.onNodeWithText("Remove").performScrollTo().performClick()
         assertEquals(listOf(desktop), removed)
     }
 
@@ -106,7 +107,7 @@ class CamCraftScreenInstrumentedTest {
             }
         }
 
-        composeRule.onNodeWithText("Start Server").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Start").assertIsDisplayed().performClick()
         assertEquals(1, clicks.get())
     }
 

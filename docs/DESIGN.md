@@ -141,46 +141,36 @@ Untuk memenuhi target penggunaan CPU dan memori yang sangat ringan pada laptop s
 
 > Token dan aturan di bagian ini berlaku untuk Android. Desktop memakai token di §4.3.
 
-- **Estetika Dark Mode OLED + Dense Studio Dashboard:** Kanvas gelap mendalam berpresisi tinggi ala perangkat lunak *broadcast/studio* dengan pembatas kartu tipis `1px` (*crisp hairline*), pemisahan peran antara panggung video dan panel kontrol, serta kepadatan informasi tanpa *clutter* maupun scroll vertikal tak berujung.
-- **Color Tokens (Terverifikasi kontras `>= 4.5:1` WCAG AA):**
+Bidang datar berwarna netral, satu warna aksen, dan satu tugas per layar. Hal yang jarang dipakai ada di *Settings*. Paling banyak satu tombol utama per layar.
 
-| Token Semantik | Nilai Hex | Penggunaan Utama |
+| Token (`ArtCraftColors`) | Nilai Hex | Penggunaan Utama |
 | :--- | :--- | :--- |
-| `bg-canvas` | `#0D0F14` | Latar belakang utama aplikasi & ruang kerja |
-| `bg-stage` | `#080A0E` | Panggung viewfinder kamera / canvas video preview |
-| `surface-card` | `#161A22` | Kartu panel kontrol, header strip, dan dock bawah |
-| `border-subtle` | `#252B37` | Garis batas tipis `1px` / `1dp` pada kartu dan pembatas |
-| `surface-elevated` | `#1F2530` | Permukaan sekunder, pill badge, input, ubin kontrol |
-| `surface-hover` | `#293140` | Status *hover* / *pressed* / fokus elemen interaktif |
-| `accent-primary` | `#3B82F6` | Aksi utama, slider aktif, tab terpilih (*hover*: `#2563EB`) |
-| `status-live` | `#10B981` | Status `LIVE / CONNECTED`, decode `< 8 ms`, suhu `< 40°C` |
-| `status-warn` | `#F59E0B` | Status `READY / RECONNECTING`, decode `8–15 ms`, suhu `40–43.9°C` |
-| `status-danger` | `#EF4444` | Status `ERROR / STOP`, clipping audio, decode `> 15 ms`, suhu `>= 44°C` |
-| `text-primary` | `#F8FAFC` | Teks judul, angka utama, label kontrol |
-| `text-secondary` | `#CBD5E1` | Subjudul, nilai pengaturan pendukung |
-| `text-muted` | `#8B95A7` | Metadata halus, satuan, teks *placeholder* |
+| `Stage` | `#121213` | Di belakang gambar kamera |
+| `Panel` | `#1B1B1D` | Header, kontrol, dan pengaturan |
+| `Sheet` | `#232325` | Lembar persetujuan PC, baris pembaruan |
+| `Control` | `#38383D` | Tombol sekunder, kontrol yang aktif |
+| `Text` / `TextSecondary` | `#ECECEE` / `#A8A8AF` | Teks utama / penjelasan |
+| `Accent` / `OnAccent` | `#62BDF2` / `#0C1A24` | Tombol utama / teks di atasnya |
+| `Live` / `Warning` / `Danger` | `#3ECF8E` / `#F2B84B` / `#FF9D94` | Status, selalu bersama teks |
+| `DangerSurface` | `#3A2626` | Tombol *Stop*, *Deny*, *Remove*, dan pesan gagal |
 
-- **Spacing & Typography:**
-  - **Ritme Spasi `4px / 8px`:** Seluruh *padding*, *gap* antar elemen (`4px`, `8px`, `12px`, `16px`), dan radius sudut (`6px`, `8px`, `12px`) konsisten mengikuti grid `4px`/`8px`.
-  - **Tabular Monospace Numerals:** Seluruh angka telemetri real-time (**`FPS`**, **`Mbps`**, **`ms`** decode/RTT, **`dB`** VU meter, serta **`IP:Port`**) wajib memakai *font monospace* berangka tabular agar lebar kolom tidak bergeser saat nilai berubah setiap detik.
-  - **Ikonografi Vektor + Semantik Aksesibel:** Seluruh ikon menggunakan gambar vektor kustom (`ImageVector` di Android Jetpack Compose, `egui::Painter` di Desktop Rust) yang selalu dipadukan dengan label teks atau atribut semantik aksesibilitas — **dilarang** mengandalkan indikator warna saja (*color-only*) ataupun karakter emoji.
+- **Kontras:** semua pasangan teks dan latar memenuhi `>= 4.5:1` (diuji di `StatusTextTest`). Kontrol yang tidak aktif dikecualikan.
+- **Font:** **Inter** Regular dan SemiBold (`res/font/`) dengan angka tabular, supaya angka yang berubah tidak bergeser. Lisensinya ada di `res/raw/ofl_inter.txt` dan bisa dibaca di *Settings*.
+- **Jarak:** kelipatan `4dp`. Target sentuh minimal `48dp`.
+- **Ikon:** gambar vektor sendiri (`CamCraftIcons`), selalu dengan label teks atau atribut semantik. **Dilarang** memakai warna saja sebagai penanda, ataupun emoji.
 
 ### 4.2 Spesifikasi UI Aplikasi Android (`android/.../ui/`)
 
-1. **Top Studio Status Bar:**
-   - Kiri: Pill status koneksi (ikon vektor + titik indikator + label tegas `LIVE`, `READY`, `STANDBY`, atau `ERROR`) beserta subjudul IP/port klien PC.
-   - Kanan: Pill resolusi & FPS aktif (`1080p • 60 FPS`) dan **Battery & Thermal Pill** (`84% • 34°C` beserta indikator pengisian daya, berkode warna *emerald* `< 40°C`, *amber* `40–43.9°C`, dan *rose* `>= 44°C`).
-   - Baris endpoint Wi-Fi interaktif: Ikon vektor `Wifi` + alamat monospace `192.168.x.x:9876` + aksi **Tap-to-Copy** (memberi umpan balik ikon centang `"Copied"` sesaat) + badge status **`mDNS ON/OFF`**.
-2. **Center Viewfinder Stage (`bg-stage` `#080A0E`, border `1dp` `#252B37`):**
-   - Saat terhubung (`CONNECTED`) dan viewfinder aktif (`showViewfinder == true`): menampilkan `PreviewView` dengan `ImplementationMode.PERFORMANCE` (`SurfaceView`, `FILL_CENTER`).
-   - **Tap-to-Focus Reticle:** Menangkap sentuhan koordinat layar, memetakan ke `previewView.meteringPointFactory.createPoint(x, y)` -> `onTapToFocus(point)`, serta menampilkan indikator *reticle* fokus yang ringkas.
-   - **Rule-of-Thirds Grid Overlay:** Kisi 3x3 opsional yang dapat dinyalakan/dimatikan lewat tombol HUD `GridOn` dengan ukuran target sentuh `>= 48dp`.
-   - **Floating HUD:** Pill `LIVE • WxH` di kiri atas, badge bitrate + tombol Grid di kanan atas, dan kapsul diagnostik *frosted* gelap di bagian bawah (`FPS` tabular monospace, jumlah frame terkirim, rasio zoom, label lensa, dan kompensasi EV).
-   - Status non-aktif (`LISTENING`, `STOPPED`, `ERROR`, maupun `Viewfinder Paused`) menyajikan panduan visual terstruktur dengan ikon vektor.
-3. **Bottom 4-Tile Quick Control Dock & Primary CTA:**
-   - **4-Tile Quick Control Dock:** 4 ubin kontrol berjajar seragam (tinggi `>= 56dp`, memenuhi standar target sentuh minimal `48dp`, dilengkapi `semantics` `Role` dan `stateDescription`): **`Lens`** (`SwitchCamera`), **`Torch`** (`FlashOn`/`FlashOff`), **`Mic`** (`MicOn`/`MicOff`), dan **`Dim`** (`OledDim`).
-   - **Full-Width Start / Stop CTA:** Tombol primer selebar penuh (`height >= 52dp`) untuk **`Start Server`** / **`Stop Server`** dengan ikon vektor `Power`.
-4. **Pure-Black OLED Saver (`#000000`):**
+1. **Header:** logo, judul yang menjelaskan keadaan (*Ready to start*, *Waiting for your PC*, *Live to your PC*, *Could not start*, *Video stopped*), satu baris rincian (jenis koneksi, alamat, atau resolusi dan FPS), dan tombol *Settings*. Teksnya berasal dari `statusText()`. Baris pembaruan muncul di bawahnya bila perlu.
+2. **Panggung kamera (`CameraStage`):** selebar layar.
+   - Saat tersambung: `PreviewView` (`PERFORMANCE`, `FILL_CENTER`), ketuk untuk fokus dengan penanda kotak, dan tombol kisi di kanan atas. `PreviewView` dilepas saat layar diredupkan, *Settings* terbuka, atau aplikasi di latar belakang.
+   - Peringatan di kiri atas hanya muncul saat perlu: suhu `>= 40°C` (*warm*) atau `>= 44°C` (*hot*), baterai `<= 20%` tanpa pengisi daya, dan FPS di bawah 85% pilihan selama 3 detik.
+   - Saat belum tersambung: satu petunjuk tentang langkah berikutnya, atau sebab kegagalannya.
+3. **Kontrol:** *Lens*, *Torch*, *Mic*, dan *Dim*, lalu satu tombol selebar layar, *Start* atau *Stop*. Kontrol yang belum bisa dipakai diredupkan.
+   - **Mendatar** (lebar melebihi tinggi): panggung di kiri setinggi layar, header dan kontrol di kolom kanan `300dp`.
+4. **Persetujuan PC (`PairingRequestDialog`):** lembar di bagian bawah dengan nama PC, alamat, dan kode 4 digit. *Deny* berada paling bawah, di tempat tombol *Start*/*Stop*, supaya ketukan yang terlanjur tidak pernah menyetujui PC. Ketukan diabaikan selama aplikasi lain menutupi lembar ini.
+5. **Settings (`SettingsScreen`):** alamat Wi-Fi dengan tombol *Copy* dan kode QR, PC yang disetujui, angka siaran langsung, baterai dan suhu, pembaruan, dan lisensi font.
+6. **Pure-Black OLED Saver (`#000000`):**
    - Menggunakan latar hitam murni `#000000`, menurunkan kecerahan layar ke `0.01f`, menyembunyikan bilah sistem, dan **melepas (`detach`) `PreviewView`** sepenuhnya agar GPU dan panel OLED tidak membuang daya selama streaming berjalan.
    - Menampilkan info minimalis (status stream, resolusi/FPS, dan **`batterySummary`** baterai & suhu) yang bergeser antar 8 *waypoint* setiap 30 detik untuk mencegah *burn-in*; ketuk dua kali (*double-tap*) untuk membuka kembali layar kontrol.
    - Menghormati pengaturan aksesibilitas **Reduced Motion** (`Settings.Global.ANIMATOR_DURATION_SCALE == 0f`) dengan memindahkan posisi teks secara instan (*snap*) tanpa interpolasi animasi.

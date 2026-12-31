@@ -10,8 +10,8 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 
 /**
- * Lightweight pure Jetpack Compose vector icon set for CamCraft Studio v2.
- * All icons use a 24dp viewport with 2dp rounded-cap strokes.
+ * Lightweight pure Jetpack Compose vector icon set for CamCraft.
+ * All icons use a 24dp viewport with 1.7dp rounded-cap strokes.
  */
 object CamCraftIcons {
 
@@ -29,7 +29,7 @@ object CamCraftIcons {
     ).apply(block).build()
 
     private inline fun ImageVector.Builder.strokePath(
-        strokeWidth: Float = 2f,
+        strokeWidth: Float = 1.7f,
         crossinline pathData: PathBuilder.() -> Unit,
     ) {
         path(
@@ -96,8 +96,8 @@ object CamCraftIcons {
         }
     }
 
-    val FlashOn: ImageVector by lazy {
-        strokeIcon("FlashOn") {
+    val Torch: ImageVector by lazy {
+        strokeIcon("Torch") {
             strokePath {
                 moveTo(13f, 2f)
                 lineTo(3f, 14f)
@@ -106,26 +106,6 @@ object CamCraftIcons {
                 lineTo(21f, 10f)
                 lineTo(12f, 10f)
                 close()
-            }
-        }
-    }
-
-    val FlashOff: ImageVector by lazy {
-        strokeIcon("FlashOff") {
-            strokePath {
-                moveTo(10.5f, 5f)
-                lineTo(13f, 2f)
-                lineTo(12f, 9f)
-                moveTo(17f, 10f)
-                lineTo(21f, 10f)
-                lineTo(16.5f, 15.4f)
-                moveTo(8.5f, 8.5f)
-                lineTo(3f, 14f)
-                lineTo(12f, 14f)
-                lineTo(11f, 22f)
-                lineTo(14.5f, 17.8f)
-                moveTo(2f, 2f)
-                lineTo(22f, 22f)
             }
         }
     }
@@ -258,169 +238,48 @@ object CamCraftIcons {
         }
     }
 
-    val Wifi: ImageVector by lazy {
-        strokeIcon("Wifi") {
+    /** Two sliders. */
+    val Settings: ImageVector by lazy {
+        strokeIcon("Settings") {
             strokePath {
-                moveTo(2.1f, 10.1f)
-                arcTo(
-                    horizontalEllipseRadius = 14f,
-                    verticalEllipseRadius = 14f,
-                    theta = 0f,
-                    isMoreThanHalf = false,
-                    isPositiveArc = true,
-                    x1 = 21.9f,
-                    y1 = 10.1f,
-                )
-                moveTo(5.28f, 13.28f)
-                arcTo(
-                    horizontalEllipseRadius = 9.5f,
-                    verticalEllipseRadius = 9.5f,
-                    theta = 0f,
-                    isMoreThanHalf = false,
-                    isPositiveArc = true,
-                    x1 = 18.72f,
-                    y1 = 13.28f,
-                )
-                moveTo(8.46f, 16.46f)
-                arcTo(
-                    horizontalEllipseRadius = 5f,
-                    verticalEllipseRadius = 5f,
-                    theta = 0f,
-                    isMoreThanHalf = false,
-                    isPositiveArc = true,
-                    x1 = 15.54f,
-                    y1 = 16.46f,
-                )
-            }
-            strokePath(strokeWidth = 2.5f) {
-                moveTo(12f, 19.5f)
-                lineTo(12.01f, 19.5f)
+                moveTo(3f, 7f)
+                lineTo(13f, 7f)
+                moveTo(19f, 7f)
+                lineTo(21f, 7f)
+                circle(16f, 7f, 3f)
+                moveTo(3f, 17f)
+                lineTo(5f, 17f)
+                moveTo(11f, 17f)
+                lineTo(21f, 17f)
+                circle(8f, 17f, 3f)
             }
         }
     }
 
-    val Usb: ImageVector by lazy {
-        strokeIcon("Usb") {
+    val Back: ImageVector by lazy {
+        strokeIcon("Back") {
             strokePath {
-                // Main shaft and top arrow
-                moveTo(12f, 17.7f)
-                lineTo(12f, 3.5f)
-                moveTo(9.5f, 6f)
-                lineTo(12f, 3.5f)
-                lineTo(14.5f, 6f)
-                // Bottom connector circle centered at (12, 19.5), r = 1.8
-                moveTo(12f, 17.7f)
-                arcTo(1.8f, 1.8f, 0f, isMoreThanHalf = false, isPositiveArc = true, 12f, 21.3f)
-                arcTo(1.8f, 1.8f, 0f, isMoreThanHalf = false, isPositiveArc = true, 12f, 17.7f)
-                // Left square branch
-                moveTo(12f, 15.5f)
-                lineTo(7f, 12.5f)
-                lineTo(7f, 9.5f)
-                moveTo(5.5f, 7f)
-                lineTo(8.5f, 7f)
-                lineTo(8.5f, 9.5f)
-                lineTo(5.5f, 9.5f)
-                close()
-                // Right circle branch centered at (17, 7), r = 1.5
-                moveTo(12f, 13.5f)
-                lineTo(17f, 10.5f)
-                lineTo(17f, 8.5f)
-                arcTo(1.5f, 1.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 17f, 5.5f)
-                arcTo(1.5f, 1.5f, 0f, isMoreThanHalf = false, isPositiveArc = true, 17f, 8.5f)
+                moveTo(15f, 5f)
+                lineTo(8f, 12f)
+                lineTo(15f, 19f)
             }
         }
     }
 
-    val Power: ImageVector by lazy {
-        strokeIcon("Power") {
+    val Close: ImageVector by lazy {
+        strokeIcon("Close") {
             strokePath {
-                moveTo(12f, 2f)
-                lineTo(12f, 12f)
-                moveTo(17.66f, 7.34f)
-                arcTo(
-                    horizontalEllipseRadius = 8f,
-                    verticalEllipseRadius = 8f,
-                    theta = 0f,
-                    isMoreThanHalf = true,
-                    isPositiveArc = true,
-                    x1 = 6.34f,
-                    y1 = 7.34f,
-                )
+                moveTo(6f, 6f)
+                lineTo(18f, 18f)
+                moveTo(18f, 6f)
+                lineTo(6f, 18f)
             }
         }
     }
 
-    val Copy: ImageVector by lazy {
-        strokeIcon("Copy") {
-            strokePath {
-                moveTo(11f, 9f)
-                lineTo(18f, 9f)
-                quadTo(20f, 9f, 20f, 11f)
-                lineTo(20f, 18f)
-                quadTo(20f, 20f, 18f, 20f)
-                lineTo(11f, 20f)
-                quadTo(9f, 20f, 9f, 18f)
-                lineTo(9f, 11f)
-                quadTo(9f, 9f, 11f, 9f)
-                close()
-                moveTo(5f, 15f)
-                quadTo(4f, 15f, 4f, 14f)
-                lineTo(4f, 6f)
-                quadTo(4f, 4f, 6f, 4f)
-                lineTo(14f, 4f)
-                quadTo(15f, 4f, 15f, 5f)
-            }
-        }
-    }
-
-    val Battery: ImageVector by lazy {
-        strokeIcon("Battery") {
-            strokePath {
-                moveTo(4f, 6f)
-                lineTo(17f, 6f)
-                quadTo(19f, 6f, 19f, 8f)
-                lineTo(19f, 16f)
-                quadTo(19f, 18f, 17f, 18f)
-                lineTo(4f, 18f)
-                quadTo(2f, 18f, 2f, 16f)
-                lineTo(2f, 8f)
-                quadTo(2f, 6f, 4f, 6f)
-                close()
-                moveTo(22f, 10f)
-                lineTo(22f, 14f)
-                moveTo(6f, 10f)
-                lineTo(6f, 14f)
-                moveTo(10f, 10f)
-                lineTo(10f, 14f)
-            }
-        }
-    }
-
-    val Check: ImageVector by lazy {
-        strokeIcon("Check") {
-            strokePath {
-                moveTo(4.5f, 12.5f)
-                lineTo(9.5f, 17.5f)
-                lineTo(19.5f, 6.5f)
-            }
-        }
-    }
-
-    val Download: ImageVector by lazy {
-        strokeIcon("Download") {
-            strokePath {
-                moveTo(12f, 3f)
-                lineTo(12f, 15f)
-                moveTo(7.5f, 10.5f)
-                lineTo(12f, 15f)
-                lineTo(16.5f, 10.5f)
-                moveTo(4f, 16.5f)
-                lineTo(4f, 19.5f)
-                quadTo(4f, 20.5f, 5f, 20.5f)
-                lineTo(19f, 20.5f)
-                quadTo(20f, 20.5f, 20f, 19.5f)
-                lineTo(20f, 16.5f)
-            }
-        }
+    private fun PathBuilder.circle(x: Float, y: Float, radius: Float) {
+        moveTo(x - radius, y)
+        arcToRelative(radius, radius, 0f, false, true, 2 * radius, 0f)
+        arcToRelative(radius, radius, 0f, false, true, -2 * radius, 0f)
     }
 }

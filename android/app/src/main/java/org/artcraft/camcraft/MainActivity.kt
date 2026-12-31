@@ -97,7 +97,7 @@ class MainActivity : ComponentActivity() {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(if (isDimmed) Color.Black else ArtCraftColors.BgCarbon),
+                        .background(if (isDimmed) Color.Black else ArtCraftColors.Panel),
                 ) {
                     CamCraftScreen(
                         state = serviceState,

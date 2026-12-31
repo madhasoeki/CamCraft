@@ -125,7 +125,7 @@ cd android
 ## Usage
 
 ### Desktop GUI (`camcraft-gui`)
-1. Open **CamCraft** on your Android phone (for Wi-Fi, tap **Start Server**; for USB, simply plug in the cable).
+1. Open **CamCraft** on your Android phone (for Wi-Fi, tap **Start**; for USB, simply plug in the cable).
 2. Launch `camcraft-gui` on Linux (or `./CamCraft-*.AppImage`):
    - **USB (Plug & Play):** Plug in your phone via USB, click **Connect** next to **USB cable**, and tap **Allow** on the phone. (If you prefer ADB forwarding, change **USB mode** in **Settings**.)
    - **Wi-Fi:** Click **Connect** next to your phone, or choose **Enter address** and type `<phone-ip>:9876`. The first time, compare the 4-digit code on both screens and tap **Allow** on the phone; later connections are automatic.
@@ -170,7 +170,7 @@ camcraft-cli update
 ### In-App Updates
 - **Desktop GUI:** Checks GitHub Releases silently at startup and shows a non-intrusive top banner when a new version is available. AppImage and portable installs update in place with a **Restart** prompt; `.rpm` / `.deb` installs download and verify the package with `SHA256SUMS.txt`, launch your system installer, and display the exact terminal command if needed. You can also check manually under **Settings → Updates**.
 - **Desktop CLI:** Run `camcraft-cli update` (updates AppImage/portable binaries in place, or downloads and verifies the `.rpm`/`.deb` package and prints the install command).
-- **Android:** Checks GitHub Releases at startup (or tap the version badge e.g. `v0.3.0` in the top status card), verifies `SHA256SUMS.txt`, and opens the Android installer directly.
+- **Android:** Checks GitHub Releases at startup (or tap **Check now** in **Settings**), verifies `SHA256SUMS.txt`, and opens the Android installer directly.
 
 ---
 
