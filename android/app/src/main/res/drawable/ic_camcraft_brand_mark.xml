@@ -1,19 +1,59 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Simplified tarsier for small sizes, from assets/branding/svg/camcraft-symbol-small.svg -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="256dp"
     android:height="256dp"
     android:viewportWidth="256"
     android:viewportHeight="256">
-    <!-- Miter Frame top-left viewfinder bracket -->
-    <path
-        android:fillColor="#F8FAFC"
-        android:pathData="M20 74 C20 54.118 36.118 38 56 38 L200 38 C200.794 38 201.582 38.026 202.364 38.076 L166.44 74 L70 74 C62.268 74 56 80.268 56 88 L56 168 C56 172.488 58.112 176.482 61.396 179.044 L31.793 208.647 C24.548 202.061 20 192.562 20 182 Z" />
-    <!-- Miter Frame bottom-right bridge bracket -->
-    <path
-        android:fillColor="#3B82F6"
-        android:pathData="M194.604 76.956 L224.207 47.353 C231.452 53.939 236 63.438 236 74 L236 182 C236 201.882 219.882 218 200 218 L56 218 C55.206 218 54.418 217.974 53.636 217.924 L89.56 182 L186 182 C193.732 182 200 175.732 200 168 L200 88 C200 83.512 197.888 79.518 194.604 76.956 Z" />
-    <!-- Center live emerald optical lens core -->
-    <path
-        android:fillColor="#10B981"
-        android:pathData="M128,128m-34,0a34,34 0,1 1,68 0a34,34 0,1 1,-68 0" />
+    <group>
+        <clip-path android:pathData="M67 0H189C226 0 256 30 256 67V189C256 226 226 256 189 256H67C30 256 0 226 0 189V67C0 30 30 0 67 0Z" />
+        <path
+            android:fillColor="#62BDF2"
+            android:pathData="M67 0H189C226 0 256 30 256 67V189C256 226 226 256 189 256H67C30 256 0 226 0 189V67C0 30 30 0 67 0Z" />
+        <path
+            android:fillColor="#EEEBE0"
+            android:strokeColor="#0D0D0F"
+            android:strokeWidth="9"
+            android:strokeLineJoin="round"
+            android:pathData="M84 190C56 204 40 230 36 262L220 262C216 230 200 204 172 190ZM88 74C74 44 44 18 22 24C2 30 6 66 22 88C32 102 44 108 56 108ZM168 74C182 44 212 18 234 24C254 30 250 66 234 88C224 102 212 108 200 108Z" />
+        <path
+            android:fillColor="#EEEBE0"
+            android:strokeColor="#0D0D0F"
+            android:strokeWidth="9"
+            android:strokeLineJoin="round"
+            android:pathData="M128 64C172 64 224 84 224 132C224 176 168 212 128 212C88 212 32 176 32 132C32 84 84 64 128 64Z" />
+        <path
+            android:fillColor="#0D0D0F"
+            android:pathData="M66 78C56 58 40 42 30 44C22 48 26 68 36 82C42 90 48 92 54 92ZM190 78C200 58 216 42 226 44C234 48 230 68 220 82C214 90 208 92 202 92Z" />
+        <path
+            android:fillColor="#0D0D0F"
+            android:pathData="M36 128a47 47 0 1 0 94 0a47 47 0 1 0 -94 0Z" />
+        <path
+            android:fillColor="#EEEBE0"
+            android:pathData="M46 128a37 37 0 1 0 74 0a37 37 0 1 0 -74 0Z" />
+        <path
+            android:fillColor="#0D0D0F"
+            android:pathData="M104.5 132.6L89.8 148.9L68.3 144.3L61.5 123.4L76.2 107.1L97.7 111.7Z" />
+        <path
+            android:fillColor="#EEEBE0"
+            android:pathData="M68 119a7 7 0 1 0 14 0a7 7 0 1 0 -14 0Z" />
+        <path
+            android:fillColor="#0D0D0F"
+            android:pathData="M126 128a47 47 0 1 0 94 0a47 47 0 1 0 -94 0Z" />
+        <path
+            android:fillColor="#EEEBE0"
+            android:pathData="M136 128a37 37 0 1 0 74 0a37 37 0 1 0 -74 0Z" />
+        <path
+            android:fillColor="#0D0D0F"
+            android:pathData="M187.7 144.3L166.2 148.9L151.5 132.6L158.3 111.7L179.8 107.1L194.5 123.4Z" />
+        <path
+            android:fillColor="#EEEBE0"
+            android:pathData="M158 119a7 7 0 1 0 14 0a7 7 0 1 0 -14 0Z" />
+        <path
+            android:fillColor="#0D0D0F"
+            android:strokeColor="#0D0D0F"
+            android:strokeWidth="5"
+            android:strokeLineJoin="round"
+            android:pathData="M117 172h22l-11 12z" />
+    </group>
 </vector>

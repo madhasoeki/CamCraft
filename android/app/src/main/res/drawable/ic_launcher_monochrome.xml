@@ -1,17 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- One-colour tarsier for Android themed icons -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Monochrome Miter Frame silhouette for Android themed icons -->
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M27 40.5C27 35.53 31.03 31.5 36 31.5L72 31.5C72.2 31.5 72.4 31.51 72.59 31.52L63.61 40.5L39.5 40.5C37.57 40.5 36 42.07 36 44L36 64C36 65.12 36.53 66.12 37.35 66.76L29.95 74.16C28.14 72.52 27 70.14 27 67.5Z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M70.65 41.24L78.05 33.84C79.86 35.48 81 37.86 81 40.5L81 67.5C81 72.47 76.97 76.5 72 76.5L36 76.5C35.8 76.5 35.6 76.49 35.41 76.48L44.39 67.5L68.5 67.5C70.43 67.5 72 65.93 72 64L72 44C72 42.88 71.47 41.88 70.65 41.24Z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M54,54m-8.5,0a8.5,8.5 0,1 1,17 0a8.5,8.5 0,1 1,-17 0" />
+    <group
+        android:scaleX="0.2266"
+        android:scaleY="0.2266"
+        android:translateX="25"
+        android:translateY="29">
+        <group>
+            <clip-path android:pathData="M-20 -20H276V352H-20ZM128 55C80 55 23 77 23 132C23 183 86 221 128 221C170 221 233 183 233 132C233 77 176 55 128 55Z" />
+            <path
+                android:fillType="evenOdd"
+                android:fillColor="#FFFFFFFF"
+                android:pathData="M88 74C74 44 44 18 22 24C2 30 6 66 22 88C32 102 44 108 56 108ZM66 78C56 58 40 42 30 44C22 48 26 68 36 82C42 90 48 92 54 92ZM168 74C182 44 212 18 234 24C254 30 250 66 234 88C224 102 212 108 200 108ZM190 78C200 58 216 42 226 44C234 48 230 68 220 82C214 90 208 92 202 92ZM84 190C56 204 40 230 36 262L36 352L220 352L220 262C216 230 200 204 172 190Z" />
+        </group>
+        <path
+            android:fillType="evenOdd"
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M128 64C172 64 224 84 224 132C224 176 168 212 128 212C88 212 32 176 32 132C32 84 84 64 128 64ZM45 128a38 38 0 1 0 76 0a38 38 0 1 0 -76 0ZM135 128a38 38 0 1 0 76 0a38 38 0 1 0 -76 0ZM114 172h28l-14 15z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M104.5 132.6L89.8 148.9L68.3 144.3L61.5 123.4L76.2 107.1L97.7 111.7ZM187.7 144.3L166.2 148.9L151.5 132.6L158.3 111.7L179.8 107.1L194.5 123.4Z" />
+    </group>
 </vector>

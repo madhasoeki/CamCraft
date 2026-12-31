@@ -1,17 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- One-colour tarsier for the status bar -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
-    <!-- Monochrome small-size Miter Frame notification icon -->
+    android:viewportWidth="256"
+    android:viewportHeight="256">
+    <group>
+        <clip-path android:pathData="M-20 -20H276V276H-20ZM128 55C80 55 23 77 23 132C23 183 86 221 128 221C170 221 233 183 233 132C233 77 176 55 128 55Z" />
+        <path
+            android:fillType="evenOdd"
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M88 74C74 44 44 18 22 24C2 30 6 66 22 88C32 102 44 108 56 108ZM66 78C56 58 40 42 30 44C22 48 26 68 36 82C42 90 48 92 54 92ZM168 74C182 44 212 18 234 24C254 30 250 66 234 88C224 102 212 108 200 108ZM190 78C200 58 216 42 226 44C234 48 230 68 220 82C214 90 208 92 202 92ZM84 190C56 204 40 230 36 262L220 262C216 230 200 204 172 190Z" />
+    </group>
+    <path
+        android:fillType="evenOdd"
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M128 64C172 64 224 84 224 132C224 176 168 212 128 212C88 212 32 176 32 132C32 84 84 64 128 64ZM45 128a38 38 0 1 0 76 0a38 38 0 1 0 -76 0ZM135 128a38 38 0 1 0 76 0a38 38 0 1 0 -76 0ZM114 172h28l-14 15z" />
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M2 6.64C2 4.97 3.36 3.61 5.04 3.61L18.62 3.61L15.23 7L6.64 7C5.95 7 5.39 7.56 5.39 8.25L5.39 15.75C5.39 16.05 5.5 16.33 5.68 16.55L2.81 19.42C2.31 18.88 2 18.15 2 17.36Z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M18.32 7.45L21.19 4.58C21.69 5.12 22 5.85 22 6.64L22 17.36C22 19.03 20.64 20.39 18.96 20.39L5.38 20.39L8.77 17L17.36 17C18.05 17 18.61 16.44 18.61 15.75L18.61 8.25C18.61 7.95 18.5 7.67 18.32 7.45Z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M12,12m-3.21,0a3.21,3.21 0,1 1,6.43 0a3.21,3.21 0,1 1,-6.43 0" />
+        android:pathData="M104.5 132.6L89.8 148.9L68.3 144.3L61.5 123.4L76.2 107.1L97.7 111.7ZM187.7 144.3L166.2 148.9L151.5 132.6L158.3 111.7L179.8 107.1L194.5 123.4Z" />
 </vector>
