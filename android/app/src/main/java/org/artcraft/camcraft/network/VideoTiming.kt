@@ -26,8 +26,8 @@ internal class VideoTiming(
     private var cameraFrames = 0
     private var cameraSumUs = 0L
 
-    // Ring buffer of finished camera frames: capture time by `nanoTime`, and how long they took.
-    private val capturedAtUs = LongArray(CAMERA_FRAMES) { Long.MIN_VALUE }
+    // Ring buffer of finished camera frames keyed by their original sensor timestamp.
+    private val sensorPtsUs = LongArray(CAMERA_FRAMES) { Long.MIN_VALUE }
     private val cameraTimeUs = LongArray(CAMERA_FRAMES)
     private var nextCameraFrame = 0
 
@@ -36,8 +36,9 @@ internal class VideoTiming(
     fun onCameraFrame(timestampNs: Long) {
         val nowNs = nanoTime()
         val nowUs = nowNs / 1_000
-        val age = frameAge(nowUs - timestampNs / 1_000, sleptUs(nowNs)) ?: return
-        capturedAtUs[nextCameraFrame] = nowUs - age
+        val ptsUs = timestampNs / 1_000
+        val age = frameAge(nowUs - ptsUs, sleptUs(nowNs)) ?: return
+        sensorPtsUs[nextCameraFrame] = ptsUs
         cameraTimeUs[nextCameraFrame] = age
         nextCameraFrame = (nextCameraFrame + 1) % CAMERA_FRAMES
     }
@@ -64,21 +65,22 @@ internal class VideoTiming(
         frames++
         encodeSumUs += encodeUs
         sendSumUs += (now - encodedNs) / 1_000
-        cameraTime(encodedNs / 1_000 - encodeUs)?.let {
+        takeCameraTime(ptsUs)?.let {
             cameraFrames++
             cameraSumUs += minOf(it, encodeUs)
         }
     }
 
     /**
-     * Camera time of the frame captured at [capturedUs] (`nanoTime`), or `null` if unknown. The
-     * two timestamps may come from different clocks, so they can differ slightly after conversion.
+     * Camera time for [ptsUs], if the encoder preserved the sensor timestamp in microseconds.
+     * Camera2 can use a different timestamp base for the encoder surface. An approximate clock
+     * conversion cannot establish frame identity, so leave camera time unknown without a match.
      */
-    private fun cameraTime(capturedUs: Long): Long? {
-        for (i in capturedAtUs.indices) {
-            if (capturedAtUs[i] in capturedUs - SAME_FRAME_US..capturedUs + SAME_FRAME_US) return cameraTimeUs[i]
-        }
-        return null
+    private fun takeCameraTime(ptsUs: Long): Long? {
+        val index = sensorPtsUs.indexOf(ptsUs)
+        if (index < 0) return null
+        sensorPtsUs[index] = Long.MIN_VALUE
+        return cameraTimeUs[index]
     }
 
     /** How far `elapsedRealtimeNanos()` is ahead of `nanoTime()`; 0 if they are effectively equal. */
@@ -132,9 +134,6 @@ internal class VideoTiming(
 
         /** Clocks this close make no visible difference. */
         const val SAME_CLOCK_US = 1_000L
-
-        /** Far below the time between two frames, even at 240 FPS. */
-        const val SAME_FRAME_US = 1_000L
 
         /** Finished camera frames to remember; about half a second at 120 FPS. */
         const val CAMERA_FRAMES = 64
