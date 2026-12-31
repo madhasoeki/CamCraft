@@ -198,9 +198,13 @@ async fn many_early_commands_all_arrive_and_do_not_stop_heartbeats() {
             _ => None,
         })
         .await;
+    let command_sender = sender.clone();
     let sending = tokio::spawn(async move {
         for _ in 0..COMMANDS {
-            sender.send_cmd(ControlCmd::RequestKeyframe).await.unwrap();
+            command_sender
+                .send_cmd(ControlCmd::RequestKeyframe)
+                .await
+                .unwrap();
         }
     });
     phone.challenge().await;
@@ -210,6 +214,10 @@ async fn many_early_commands_all_arrive_and_do_not_stop_heartbeats() {
     timeout(TIMEOUT, phone.stream.read_buf(&mut phone.buffer))
         .await
         .expect("heartbeats stopped")
+        .unwrap();
+    timeout(TIMEOUT, sender.send_ping())
+        .await
+        .expect("manual ping blocked behind queued commands")
         .unwrap();
 
     phone.send_status(PairState::Approved).await;

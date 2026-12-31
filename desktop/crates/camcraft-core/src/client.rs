@@ -247,10 +247,11 @@ impl Default for ReconnectConfig {
 #[derive(Debug, Clone)]
 pub struct ClientSender {
     tx: mpsc::Sender<Packet>,
+    ping_tx: mpsc::Sender<Packet>,
 }
 
 impl ClientSender {
-    /// Sends a [`ControlCmd`] to the Android sender.
+    /// Queues a [`ControlCmd`] for the Android sender, waiting if the command queue is full.
     pub async fn send_cmd(&self, cmd: ControlCmd) -> Result<(), ClientError> {
         let packet = Packet::control_cmd(current_time_us(), &cmd)?;
         self.tx
@@ -259,10 +260,10 @@ impl ClientSender {
             .map_err(|e| ClientError::Channel(e.to_string()))
     }
 
-    /// Sends a manual heartbeat ping packet.
+    /// Queues a manual heartbeat ping independently of pending commands.
     pub async fn send_ping(&self) -> Result<(), ClientError> {
         let packet = Packet::heartbeat_ping(current_time_us());
-        self.tx
+        self.ping_tx
             .send(packet)
             .await
             .map_err(|e| ClientError::Channel(e.to_string()))
@@ -597,7 +598,10 @@ where
     let (pong_tx, mut pong_rx) = mpsc::channel::<Packet>(4);
     // Separate from commands: pings must continue while commands wait for the session to open.
     let (ping_tx, mut ping_rx) = mpsc::channel::<Packet>(1);
-    let sender_handle = ClientSender { tx: cmd_tx.clone() };
+    let sender_handle = ClientSender {
+        tx: cmd_tx.clone(),
+        ping_tx: ping_tx.clone(),
+    };
     let _ = event_tx.send(ClientEvent::Connected(sender_handle)).await;
 
     // Spawn outbound writer task
@@ -1351,6 +1355,32 @@ mod tests {
         assert!(saw_disconnected);
     }
 
+    async fn fill_stalled_command_queue(
+        peer: &mut tokio::io::DuplexStream,
+        events: &mut mpsc::Receiver<ClientEvent>,
+        sender: &ClientSender,
+    ) {
+        // Open the session so commands go to the writer directly.
+        let mut data = BytesMut::new();
+        Packet::video_config(0, Bytes::from_static(&[0, 0, 0, 1, 0x67])).encode(&mut data);
+        peer.write_all(&data).await.expect("write initial config");
+        let event = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .expect("initial config timed out");
+        assert!(matches!(event, Some(ClientEvent::VideoConfig { .. })));
+
+        // The stalled writer takes one command; the next 32 fill the channel.
+        for _ in 0..33 {
+            tokio::time::timeout(
+                Duration::from_millis(200),
+                sender.send_cmd(ControlCmd::RequestKeyframe),
+            )
+            .await
+            .expect("send_cmd fill timeout")
+            .expect("send_cmd error");
+        }
+    }
+
     #[tokio::test]
     async fn heartbeat_ping_does_not_block_receiver_when_writer_stalled_and_cmd_tx_full() {
         use std::pin::Pin;
@@ -1416,14 +1446,7 @@ mod tests {
             other => panic!("expected ClientEvent::Connected, got {other:?}"),
         };
 
-        // 1 item is pulled by writer_task (stalled inside StalledWriter::poll_write),
-        // then 32 more fill the bounded cmd_tx channel completely.
-        for _ in 0..33 {
-            tokio::time::timeout(Duration::from_millis(200), sender.send_ping())
-                .await
-                .expect("send_ping fill timeout")
-                .expect("send_ping error");
-        }
+        fill_stalled_command_queue(&mut peer_writer, &mut event_rx, &sender).await;
 
         // Send 5 HeartbeatPings (exceeding pong_tx capacity 4) followed by VideoConfig while
         // cmd_tx is full and writer is stalled, then wait for ClientEvent::VideoConfig to prove
@@ -1489,9 +1512,8 @@ mod tests {
             ClientEvent::Connected(s) => s,
             other => panic!("expected Connected, got {other:?}"),
         };
-        for _ in 0..33 {
-            sender_2.send_ping().await.expect("fill cmd_tx 2");
-        }
+        fill_stalled_command_queue(&mut peer_writer_2, &mut event_rx_2, &sender_2).await;
+
         let mut ping_bytes = BytesMut::new();
         Packet::heartbeat_ping(12345).encode(&mut ping_bytes);
         peer_writer_2
@@ -1599,13 +1621,7 @@ mod tests {
             other => panic!("expected Connected, got {other:?}"),
         };
 
-        // Block writer on 1st item and saturate cmd_tx (32 more items).
-        for _ in 0..33 {
-            tokio::time::timeout(Duration::from_millis(200), sender.send_ping())
-                .await
-                .expect("send_ping fill timeout")
-                .expect("send_ping error");
-        }
+        fill_stalled_command_queue(&mut peer_writer, &mut event_rx, &sender).await;
 
         let mut inbound = BytesMut::new();
         Packet::heartbeat_ping(77_777).encode(&mut inbound);
