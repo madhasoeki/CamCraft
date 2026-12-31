@@ -81,7 +81,7 @@ Jam HP dan jam PC tidak berhubungan, jadi PC tidak bisa menghitung latensi dari 
 - Payload kosong berarti latensi tidak diketahui: belum ada frame terkirim sejak laporan sebelumnya, jam frame tidak dikenali, atau aplikasi versi lama. Penerima tidak boleh menganggapnya kesalahan.
 - Payload yang lebih pendek dari 16 byte diperlakukan sebagai kosong. Byte setelah ke-16 diabaikan.
 - Selama pairing (§6), PONG selalu kosong karena PC belum disetujui.
-- PC menghitung selisih jam sebagai `clock_us - (waktu ping dikirim + RTT / 2)` dan memakai sampel dengan RTT terkecil. Kesalahannya paling besar setengah RTT itu.
+- PC menghitung selisih jam sebagai `clock_us - (waktu ping dikirim + RTT / 2)` dan memakai sampel terbaik dalam sekitar satu menit terakhir. Kesalahan sebuah sampel paling besar setengah RTT-nya, ditambah pergeseran kedua jam sejak sampel itu diambil (diasumsikan 50 µs per detik).
 
 ---
 

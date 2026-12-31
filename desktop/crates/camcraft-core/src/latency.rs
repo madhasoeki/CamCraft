@@ -1,16 +1,20 @@
 //! End-to-end latency measurement, from the camera timestamp on the phone to the virtual camera.
 //!
 //! The phone and the PC have unrelated clocks. The phone reports its video clock in every
-//! `HEARTBEAT_PONG` (`docs/PROTOCOL.md` §3.1), and the pong with the shortest round trip in a short
-//! window gives the clock difference with an error of at most half that round trip.
+//! `HEARTBEAT_PONG` (`docs/PROTOCOL.md` §3.1). Each pong gives the clock difference with an error of at
+//! most half its round trip, plus what the clocks drift apart afterwards. The best one is used.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use camcraft_protocol::PongTiming;
 
-/// Pongs considered when estimating the clock difference (about 10 seconds).
-const CLOCK_WINDOW: usize = 10;
+/// Pongs considered when estimating the clock difference (about a minute). Round trips can stay long
+/// for many seconds while video fills the connection, so a short window loses the good ones.
+const CLOCK_WINDOW: usize = 60;
+
+/// Assumed drift between the two clocks, in microseconds per second.
+const CLOCK_DRIFT_PPM: i64 = 50;
 
 /// Frames that may be inside the decoder at once.
 const MAX_FRAMES_IN_DECODER: usize = 16;
@@ -51,6 +55,15 @@ struct ClockSample {
     /// Phone clock minus PC clock.
     offset_us: i64,
     rtt_us: i64,
+    received_us: u64,
+}
+
+impl ClockSample {
+    /// Largest expected error when the sample is used at `now_us` (PC time).
+    fn error_us(&self, now_us: u64) -> i64 {
+        let age_us = diff_us(now_us, self.received_us).max(0);
+        self.rtt_us / 2 + age_us / 1_000_000 * CLOCK_DRIFT_PPM
+    }
 }
 
 #[derive(Debug, Default)]
@@ -94,6 +107,7 @@ impl LatencyTracker {
         let sample = ClockSample {
             offset_us: diff_us(timing.clock_us, sent_us) - rtt_us / 2,
             rtt_us,
+            received_us,
         };
         let mut state = self.state();
         if let Some(last) = state.clock.back() {
@@ -149,6 +163,7 @@ impl LatencyTracker {
         let mut state = self.state();
         let totals = std::mem::take(&mut state.totals);
         let (clock, phone) = (state.best_clock()?, state.phone?);
+        let clock_error_us = clock.error_us(state.clock.back()?.received_us);
         if totals.frames == 0 {
             return None;
         }
@@ -168,14 +183,18 @@ impl LatencyTracker {
             output_ms,
             total_ms,
             max_total_ms: totals.max_total_us as f64 / 1000.0,
-            clock_error_ms: clock.rtt_us as f64 / 2000.0,
+            clock_error_ms: clock_error_us as f64 / 1000.0,
         })
     }
 }
 
 impl State {
     fn best_clock(&self) -> Option<ClockSample> {
-        self.clock.iter().copied().min_by_key(|s| s.rtt_us)
+        let now_us = self.clock.back()?.received_us;
+        self.clock
+            .iter()
+            .copied()
+            .min_by_key(|s| s.error_us(now_us))
     }
 }
 
@@ -243,11 +262,23 @@ mod tests {
     fn slow_uneven_pongs_do_not_disturb_a_good_estimate() {
         let tracker = LatencyTracker::default();
         pong(&tracker, PC_START, 1_000, 1_000);
-        for i in 1..5 {
+        for i in 1..=40 {
             pong(&tracker, PC_START + i * 1_000_000, 80_000, 1_000);
         }
-        frame(&tracker, PC_START + 5_000_000);
-        assert_close(tracker.take_report().unwrap().total_ms, 30.0);
+        frame(&tracker, PC_START + 41_000_000);
+        let report = tracker.take_report().unwrap();
+        assert_close(report.total_ms, 30.0);
+        // Half of 2 ms, plus 40 seconds of possible drift.
+        assert_close(report.clock_error_ms, 3.0);
+    }
+
+    #[test]
+    fn a_newer_pong_wins_once_drift_outweighs_its_longer_round_trip() {
+        let tracker = LatencyTracker::default();
+        pong(&tracker, PC_START, 1_000, 1_000);
+        pong(&tracker, PC_START + 50_000_000, 2_000, 2_000);
+        frame(&tracker, PC_START + 50_000_000);
+        assert_close(tracker.take_report().unwrap().clock_error_ms, 2.0);
     }
 
     #[test]
