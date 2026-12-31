@@ -78,25 +78,12 @@ class VideoTimingTest {
     }
 
     @Test
-    fun `camera timestamps that only match after an approximate clock conversion are unknown`() {
+    fun `camera frames are matched even if the encoder timestamps use the other clock`() {
         sleptUs = 3_600_000_000
         captureAndSend(cameraUs = 60_000, cameraOffsetUs = sleptUs + 40)
-        assertEquals(report(0, 90_000, 1_000), timing.takeReport())
+        assertEquals(report(59_960, 30_040, 1_000), timing.takeReport())
         captureAndSend(cameraUs = 60_000, ptsOffsetUs = sleptUs)
-        assertEquals(report(0, 90_000, 1_000, clockUs = nowUs + sleptUs), timing.takeReport())
-    }
-
-    @Test
-    fun `camera time is separated when the encoder preserves the elapsed realtime timestamp`() {
-        sleptUs = 3_600_000_000
-        captureAndSend(cameraUs = 60_000, cameraOffsetUs = sleptUs, ptsOffsetUs = sleptUs)
         assertEquals(report(60_000, 30_000, 1_000, clockUs = nowUs + sleptUs), timing.takeReport())
-    }
-
-    @Test
-    fun `a nearby sensor timestamp does not identify the sent frame`() {
-        captureAndSend(cameraUs = 60_000, cameraOffsetUs = 40)
-        assertEquals(report(0, 90_000, 1_000), timing.takeReport())
     }
 
     @Test
