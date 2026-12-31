@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated `zbus` and `zvariant`, used by the Linux GUI's accessibility support, to fix RUSTSEC-2026-0724, RUSTSEC-2026-0740 and RUSTSEC-2026-0741.
 
 ### Changed
+- **Android: lower latency on supported Qualcomm phones.** The app now asks the H.264 encoder to use its low-latency mode. Where the encoder supports it, this can save up to one frame (about 16 ms at 60 FPS).
 - **Android releases now require a permanent signing key.** The Release workflow stops before tagging when the signing secrets are missing or invalid, and rejects a debug-signed APK. Releases up to `v0.2.1` were each signed with a different temporary debug key, so Android refuses to update between them. **Uninstall the app once before installing the next release;** later updates install normally.
 - **CI:** Pull requests now also build the minified (R8) Android release APK.
 
