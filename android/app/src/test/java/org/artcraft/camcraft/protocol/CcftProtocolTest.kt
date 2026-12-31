@@ -466,4 +466,20 @@ class CcftProtocolTest {
         assertEquals("pcm_s16le", legacyDecoded.codec)
         assertNull(legacyDecoded.bitrateKbps)
     }
+
+    @Test
+    fun `pong timing matches the vector shared with Rust`() {
+        val packet = CcftPacket.heartbeatPong(
+            77L,
+            PongTiming(0x0102030405060708L, 0x1112131415161718L, 0x2122232425262728L, 59, 60_000, 21_500, 900),
+        )
+        // Same bytes as in `camcraft-protocol/src/lib.rs`.
+        val expected = byteArrayOf(
+            1, 2, 3, 4, 5, 6, 7, 8, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+            0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0, 0, 0, 59,
+            0, 0, 0xEA.toByte(), 0x60, 0, 0, 0x53, 0xFC.toByte(), 0, 0, 0x03, 0x84.toByte(),
+        )
+        assertArrayEquals(expected, packet.payload)
+        assertEquals(77L, packet.header.ptsUs)
+    }
 }

@@ -126,6 +126,7 @@ async fn test_client_receiver_end_to_end_mock_stream() {
         read_timeout: DEFAULT_READ_TIMEOUT,
         read_buffer_capacity: 65536,
         identity_dir: None,
+        latency: Default::default(),
     };
     let (event_tx, mut event_rx) = mpsc::channel(64);
     let client_shutdown = Arc::new(AtomicBool::new(false));

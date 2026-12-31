@@ -344,6 +344,8 @@ class CameraStreamManager(
         commitNegotiatedDimensions: () -> Boolean,
     ) -> Unit)? = null,
     private val onResolutionAdjustmentFailed: ((sessionId: Long, cameraConfigId: Long, cameraId: String, reason: String) -> Unit)? = null,
+    /** Called on a camera thread when the camera finished a frame, with its sensor timestamp. */
+    private val onCameraFrame: ((sessionId: Long, timestampNs: Long) -> Unit)? = null,
 ) {
     constructor(
         context: Context,
@@ -1633,7 +1635,7 @@ class CameraStreamManager(
         )
     }
 
-    private fun createFpsTelemetryCallback(): CameraCaptureSession.CaptureCallback {
+    private fun createFpsTelemetryCallback(sessionId: Long): CameraCaptureSession.CaptureCallback {
         val hasLoggedFirstFrame = AtomicBoolean(false)
         val frameCount = AtomicLong(0L)
         val lastRangePacked = AtomicLong(Long.MIN_VALUE)
@@ -1644,6 +1646,9 @@ class CameraStreamManager(
                 request: CaptureRequest,
                 result: TotalCaptureResult,
             ) {
+                if (onCameraFrame != null) {
+                    result.get(CaptureResult.SENSOR_TIMESTAMP)?.let { onCameraFrame.invoke(sessionId, it) }
+                }
                 val count = frameCount.incrementAndGet()
                 val aeRange = result.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE)
                 val packed = if (aeRange != null) {
@@ -1673,7 +1678,7 @@ class CameraStreamManager(
         builder: Preview.Builder,
         plan: TargetFpsPlan?,
         streamUseCase: Long?,
-        attachTelemetryCallback: Boolean,
+        telemetrySessionId: Long?,
     ) {
         val extender = Camera2Interop.Extender(builder)
         if (plan != null) {
@@ -1709,8 +1714,8 @@ class CameraStreamManager(
             }
         }
 
-        if (attachTelemetryCallback) {
-            extender.setSessionCaptureCallback(createFpsTelemetryCallback())
+        if (telemetrySessionId != null) {
+            extender.setSessionCaptureCallback(createFpsTelemetryCallback(telemetrySessionId))
         }
     }
 
@@ -1768,7 +1773,7 @@ class CameraStreamManager(
             builder = encPreviewBuilder,
             plan = fpsPlan,
             streamUseCase = videoStreamUseCase,
-            attachTelemetryCallback = true,
+            telemetrySessionId = snapshot.sessionId,
         )
 
         return encPreviewBuilder.build().apply {
@@ -1918,7 +1923,7 @@ class CameraStreamManager(
             builder = uiBuilder,
             plan = fpsPlan,
             streamUseCase = previewUseCase,
-            attachTelemetryCallback = false,
+            telemetrySessionId = null,
         )
 
         return uiBuilder.build().apply {

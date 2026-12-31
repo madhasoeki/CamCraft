@@ -344,6 +344,9 @@ pub mod decoder;
 mod decoder_recovery;
 mod decoder_transform;
 
+/// End-to-end latency measurement.
+pub mod latency;
+
 /// LAN mDNS service discovery for `_camcraft._tcp.local.` (Stage 6).
 pub mod discovery;
 

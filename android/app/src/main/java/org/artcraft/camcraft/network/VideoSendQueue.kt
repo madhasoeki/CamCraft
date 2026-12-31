@@ -49,6 +49,10 @@ class VideoSendQueue(
         var encoderGeneration: Long = 0
             internal set
 
+        /** When the encoder delivered the packet (`System.nanoTime()`). */
+        var queuedAtNs: Long = 0
+            internal set
+
         val isKeyframe: Boolean
             get() = type == PacketType.VIDEO_FRAME && (flags and CcftFlags.KEYFRAME) != 0
 
@@ -118,6 +122,7 @@ class VideoSendQueue(
             "Invalid payload slice: offset=$offset, length=$length, size=${payload.size}"
         }
 
+        val queuedAtNs = nanoTime()
         var askForKeyframe = false
         val accepted = synchronized(lock) {
             if (closed) return false
@@ -130,7 +135,7 @@ class VideoSendQueue(
             when (type) {
                 PacketType.VIDEO_CONFIG -> {
                     removeWhere { it.type == PacketType.VIDEO_CONFIG }
-                    enqueue(type, flags, ptsUs, payload, offset, length, cameraConfigId, encoderGeneration)
+                    enqueue(type, flags, ptsUs, payload, offset, length, cameraConfigId, encoderGeneration, queuedAtNs)
                     true
                 }
                 PacketType.VIDEO_FRAME -> {
@@ -140,7 +145,7 @@ class VideoSendQueue(
                             droppedFrames += removeWhere { it.type == PacketType.VIDEO_FRAME }
                         }
                         awaitingKeyframe = false
-                        enqueue(type, flags, ptsUs, payload, offset, length, cameraConfigId, encoderGeneration)
+                        enqueue(type, flags, ptsUs, payload, offset, length, cameraConfigId, encoderGeneration, queuedAtNs)
                         true
                     } else if (awaitingKeyframe) {
                         droppedFrames++
@@ -152,12 +157,12 @@ class VideoSendQueue(
                         askForKeyframe = shouldRequestKeyframe()
                         false
                     } else {
-                        enqueue(type, flags, ptsUs, payload, offset, length, cameraConfigId, encoderGeneration)
+                        enqueue(type, flags, ptsUs, payload, offset, length, cameraConfigId, encoderGeneration, queuedAtNs)
                         true
                     }
                 }
                 else -> {
-                    enqueue(type, flags, ptsUs, payload, offset, length, cameraConfigId, encoderGeneration)
+                    enqueue(type, flags, ptsUs, payload, offset, length, cameraConfigId, encoderGeneration, queuedAtNs)
                     true
                 }
             }
@@ -207,9 +212,11 @@ class VideoSendQueue(
         length: Int,
         cameraConfigId: Long,
         encoderGeneration: Long,
+        queuedAtNs: Long,
     ) {
         val packet = pool.removeLastOrNull() ?: Packet()
         packet.fill(type, flags, ptsUs, payload, offset, length, cameraConfigId, encoderGeneration)
+        packet.queuedAtNs = queuedAtNs
         queue.addLast(packet)
         lock.notifyAll()
     }

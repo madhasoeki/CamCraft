@@ -160,7 +160,7 @@ fun defaultActiveCameraState(): ActiveCameraState = ActiveCameraState(
  * Implements Stage 2:
  * 1. Opens ServerSocket(9876) with TCP_NODELAY.
  * 2. Handshakes with PC receiver via CONTROL_HELLO (0x10).
- * 3. Answers HEARTBEAT_PING with HEARTBEAT_PONG mirroring timestamp.
+ * 3. Answers HEARTBEAT_PING with HEARTBEAT_PONG mirroring timestamp and reporting video timing.
  * 4. Handles CONTROL_CMD and updates ActiveCameraState with CONTROL_ACK.
  * 5. Streams synthetic test video frames (60 FPS) to measure network performance.
  */
@@ -362,6 +362,9 @@ class CamCraftStreamService : Service() {
                 },
                 onResolutionAdjustmentFailed = { sessionId, cameraConfigId, cameraId, reason ->
                     handleEncoderResolutionAdjustmentFailed(sessionId, cameraConfigId, cameraId, reason)
+                },
+                onCameraFrame = { sessionId, timestampNs ->
+                    activeSession?.takeIf { it.sessionId == sessionId }?.videoTiming?.onCameraFrame(timestampNs)
                 },
             )
             cameraStreamManager = manager
@@ -776,6 +779,9 @@ class CamCraftStreamService : Service() {
                         },
                     )
                     if (sent) {
+                        if (packet.type == PacketType.VIDEO_FRAME) {
+                            session.videoTiming.onFrameSent(packet.ptsUs, packet.queuedAtNs)
+                        }
                         onFrameSent(sessionId, packet.cameraConfigId, packet.type)
                     }
                 } finally {
@@ -1617,8 +1623,14 @@ class CamCraftStreamService : Service() {
             when (packet.header.packetType) {
                 PacketType.HEARTBEAT_PING -> {
                     // Respond immediately with PONG mirroring ptsUs
-                    val pong = CcftPacket.heartbeatPong(packet.header.ptsUs)
                     synchronized(sessionHandle.outputLock) {
+                        // Read the clock only once the socket is free: waiting would skew it.
+                        val timing = sessionHandle.videoTiming.takeReport()
+                        val pong = if (timing != null) {
+                            CcftPacket.heartbeatPong(packet.header.ptsUs, timing)
+                        } else {
+                            CcftPacket.heartbeatPong(packet.header.ptsUs)
+                        }
                         sessionHandle.withTrackedWrite {
                             pong.encodeTo(sessionHandle.output, flush = true)
                         }
@@ -3499,6 +3511,7 @@ internal class ClientSessionHandle(
     private val nanoTimeProvider: () -> Long = System::nanoTime,
 ) {
     val ackChannel = Channel<ControlAck>(ackQueueCapacity)
+    val videoTiming = VideoTiming()
     private val closed = AtomicBoolean(false)
     private val transportClosed = AtomicBoolean(false)
     private val activeWriteStartedNs = AtomicLong(0L)

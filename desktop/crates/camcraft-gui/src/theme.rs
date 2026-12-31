@@ -187,6 +187,25 @@ pub fn decode_latency_color(decode_ms: f32) -> Color32 {
     }
 }
 
+/// Latency target from `docs/PRD.md`, not counting the camera itself.
+#[must_use]
+pub const fn latency_target_ms(wifi: bool) -> f64 {
+    if wifi { 60.0 } else { 35.0 }
+}
+
+/// Maps latency added after the camera (ms) to green within the target, amber up to twice the
+/// target, and red beyond.
+#[must_use]
+pub fn added_latency_color(added_ms: f64, target_ms: f64) -> Color32 {
+    if added_ms <= target_ms {
+        COLOR_STATUS_EMERALD
+    } else if added_ms <= target_ms * 2.0 {
+        COLOR_STATUS_AMBER
+    } else {
+        COLOR_STATUS_ROSE
+    }
+}
+
 /// Renders a compact rounded status pill badge.
 pub fn pill_badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) -> egui::Response {
     egui::Frame::new()
@@ -1048,5 +1067,29 @@ mod tests {
         assert_eq!(decode_latency_color(4.2), COLOR_STATUS_EMERALD);
         assert_eq!(decode_latency_color(10.0), COLOR_STATUS_AMBER);
         assert_eq!(decode_latency_color(18.5), COLOR_STATUS_ROSE);
+    }
+
+    #[test]
+    fn added_latency_color_uses_the_target_of_the_connection() {
+        assert_eq!(
+            added_latency_color(35.0, latency_target_ms(false)),
+            COLOR_STATUS_EMERALD
+        );
+        assert_eq!(
+            added_latency_color(50.0, latency_target_ms(false)),
+            COLOR_STATUS_AMBER
+        );
+        assert_eq!(
+            added_latency_color(50.0, latency_target_ms(true)),
+            COLOR_STATUS_EMERALD
+        );
+        assert_eq!(
+            added_latency_color(71.0, latency_target_ms(false)),
+            COLOR_STATUS_ROSE
+        );
+        assert_eq!(
+            added_latency_color(121.0, latency_target_ms(true)),
+            COLOR_STATUS_ROSE
+        );
     }
 }

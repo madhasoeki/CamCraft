@@ -444,6 +444,7 @@ fn test_optimized_worker_recycles_preview_buffers_and_handles_flags_and_callback
                 kf_reasons_c.lock().unwrap().push(reason);
             })),
             decoder_options: DecoderOptions::default(),
+            latency: None,
         },
         running.clone(),
     )
@@ -512,6 +513,11 @@ fn test_optimized_worker_recycles_preview_buffers_and_handles_flags_and_callback
         recycled_ptr,
         "PreviewFrame RGBA Vec<u8> should reuse recycled allocation without reallocating"
     );
+    // The callback runs just after the frame was sent, so it may still be pending here.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while preview_pushed_count.load(Ordering::SeqCst) < 2 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert_eq!(preview_pushed_count.load(Ordering::SeqCst), 2);
     assert_eq!(frame_count.load(Ordering::SeqCst), 2);
     assert_eq!(*last_dimensions.lock().unwrap(), (64, 64));

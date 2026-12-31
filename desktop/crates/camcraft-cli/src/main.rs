@@ -26,6 +26,7 @@ use camcraft_core::decoder::{
     spawn_decoder_worker_optimized,
 };
 use camcraft_core::discovery::{DiscoveredDevice, DiscoveryEvent, MdnsScanner};
+use camcraft_core::latency::LatencyTracker;
 use camcraft_core::updater::{self, InstallAction, UpdateCheckOutcome, UpdateConfig};
 use camcraft_core::usb_aoa::UsbAoaError;
 use camcraft_core::vcam::{VcamBackendMode, VirtualCameraSink, open_virtual_camera};
@@ -299,6 +300,7 @@ async fn run_connect(args: ConnectArgs) -> Result<()> {
         DecoderSender::new_with_capacity(LIVE_DECODER_QUEUE_CAPACITY);
     let decoder_running = Arc::new(AtomicBool::new(true));
     let (kf_async_tx, mut kf_async_rx) = mpsc::channel::<KeyframeRequestReason>(8);
+    let latency = LatencyTracker::default();
     let decoder_handle = spawn_decoder_worker_optimized(
         decoder_rx,
         sink,
@@ -311,6 +313,7 @@ async fn run_connect(args: ConnectArgs) -> Result<()> {
                 let _ = kf_async_tx.try_send(reason);
             })),
             decoder_options: DecoderOptions::default(),
+            latency: Some(latency.clone()),
         },
         decoder_running.clone(),
     )
@@ -369,12 +372,13 @@ async fn run_connect(args: ConnectArgs) -> Result<()> {
     )
     .context("Failed to spawn audio worker thread")?;
 
-    let config = match &transport {
+    let mut config = match &transport {
         ConnectTransport::UsbAoa => ClientConfig::usb_default(),
         ConnectTransport::UsbAdb { endpoint } | ConnectTransport::Wifi { endpoint } => {
             ClientConfig::new(endpoint)
         }
     };
+    config.latency = latency;
     let (event_tx, mut event_rx) = mpsc::channel::<ClientEvent>(64);
     let shutdown = Arc::new(AtomicBool::new(false));
 
@@ -883,6 +887,28 @@ fn print_stats(stats: &StreamStats) {
         "[STATS] FPS: {:>5.1} | Bitrate: {:>6.2} Mbps | RTT: {:>5.2} ms | Total: {:>6} frames ({:.2} MB) | Keyframes: {}",
         stats.fps, stats.bitrate_mbps, stats.rtt_ms, stats.total_frames, mb, stats.keyframe_count
     );
+    if let Some(l) = &stats.latency {
+        let ms = |value: Option<f64>| value.map_or("unknown".to_owned(), |v| format!("{v:.1}"));
+        let camera_ms = l.phone.and_then(|p| p.camera_ms);
+        let encode_label = if l.phone.is_some() && camera_ms.is_none() {
+            "Camera+encode"
+        } else {
+            "Encode"
+        };
+        println!(
+            "[LATENCY] Total: {:.1} ms (±{:.1}, max {:.1}) | Without camera: {} | Camera: {} | {encode_label}: {} | Phone send: {} | Network: {} | Decode: {:.1} | Virtual camera: {:.1}",
+            l.total_ms,
+            l.clock_error_ms,
+            l.max_total_ms,
+            ms(l.added_ms()),
+            ms(camera_ms),
+            ms(l.phone.map(|p| p.encode_ms)),
+            ms(l.phone.map(|p| p.send_ms)),
+            ms(l.phone.map(|p| p.network_ms)),
+            l.decode_ms,
+            l.output_ms
+        );
+    }
 }
 
 fn run_status() {

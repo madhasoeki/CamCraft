@@ -166,7 +166,9 @@ class PairingGateTest {
         assertEquals(Pairing.code(nonce, pc.clientNonce, pc.publicKey), request.code)
 
         pc.send(CcftPacket.heartbeatPing(1))
-        assertEquals(PacketType.HEARTBEAT_PONG, CcftPacket.readPacket(pc.input).header.packetType)
+        val pong = CcftPacket.readPacket(pc.input)
+        assertEquals(PacketType.HEARTBEAT_PONG, pong.header.packetType)
+        assertEquals("nothing about the phone before approval", 0, pong.payload.size)
         request.answer(true)
         assertEquals(PairState.APPROVED, pc.status())
         val authorized = result.await()!!
