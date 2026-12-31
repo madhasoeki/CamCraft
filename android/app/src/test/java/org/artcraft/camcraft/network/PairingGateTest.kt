@@ -5,13 +5,16 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.IOException
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketException
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +46,9 @@ class PairingGateTest {
     private var saved: String? = null
     private val store = PairedDesktopStore(load = { saved }, save = { saved = it })
     private val prompt = PairingPrompt()
+
+    /** Keeps every PC reachable: the garbage collector closes the socket of an unreachable one. */
+    private val connectedPcs = ConcurrentLinkedQueue<Pc>()
 
     private class Pc(private val keys: KeyPair, private val socket: Socket) {
         val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
@@ -98,7 +104,8 @@ class PairingGateTest {
                 val leaked = next()
                 throw AssertionError("unexpected ${leaked.header.packetType}")
             } catch (_: EOFException) {
-            } catch (_: IOException) {
+            } catch (_: SocketException) {
+                // Reset by the phone. A read timeout is not caught: the connection is still open then.
             }
         }
     }
@@ -113,6 +120,7 @@ class PairingGateTest {
         keys: KeyPair = newKeys(),
         gate: PairingGate = PairingGate(store, prompt),
         sessionActive: Boolean = false,
+        output: (Socket) -> OutputStream = Socket::getOutputStream,
         reserveSession: suspend () -> Boolean = { true },
     ): Pair<Pc, Deferred<AuthorizedDesktop?>> {
         val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
@@ -122,7 +130,7 @@ class PairingGateTest {
         val result = async(Dispatchers.IO) {
             val transport = PairingGate.Transport(
                 input = BufferedInputStream(socket.getInputStream()),
-                output = socket.getOutputStream(),
+                output = output(socket),
                 address = "192.168.1.7",
                 setReadTimeoutMs = { socket.soTimeout = it },
                 shutdownOutput = { socket.shutdownOutput() },
@@ -136,7 +144,7 @@ class PairingGateTest {
             if (authorized == null) socket.close()
             authorized
         }
-        return Pc(keys, client) to result
+        return Pc(keys, client).also(connectedPcs::add) to result
     }
 
     private suspend fun shownRequest(): PairingRequest = prompt.request.first { it != null }!!
@@ -311,6 +319,58 @@ class PairingGateTest {
     fun approvalBeforeTheDeadlineCountsEvenIfAHeartbeatFinishesLater() = runTest {
         assertEquals(PairState.APPROVED, answerDuringSlowHeartbeat(answerDelayMs = 100))
         assertEquals(1, store.desktops.value.size)
+    }
+
+    /** Once [stalled], writes until the PC, which does not read, has filled every buffer. */
+    private class StallingOutput(private val socket: Socket) : OutputStream() {
+        @Volatile
+        var stalled = false
+
+        override fun write(b: Int) = write(byteArrayOf(b.toByte()))
+
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            while (stalled) socket.getOutputStream().write(ByteArray(65_536))
+            socket.getOutputStream().write(b, off, len)
+        }
+    }
+
+    private suspend fun assertGivesUp(pc: Pc, result: Deferred<AuthorizedDesktop?>) {
+        try {
+            assertNull(withTimeout(5_000) { result.await() })
+        } finally {
+            pc.close() // Unblocks the gate if it is still writing.
+        }
+    }
+
+    @Test
+    fun pcThatStopsReadingCannotKeepTheDialogOpen() = runTest {
+        lateinit var output: StallingOutput
+        val (pc, result) = connect(
+            gate = PairingGate(store, prompt, responseTimeoutMs = 700),
+            output = { socket -> StallingOutput(socket).also { output = it } },
+        )
+        pc.readChallenge()
+        output.stalled = true
+        pc.send(pc.response().toPacket(0))
+        shownRequest()
+        assertGivesUp(pc, result)
+        assertNull(prompt.request.value)
+    }
+
+    @Test
+    fun pcThatStopsReadingCannotKeepTheSessionReserved() = runTest {
+        lateinit var output: StallingOutput
+        val (pc, result) = connect(
+            gate = PairingGate(store, prompt, responseTimeoutMs = 700),
+            output = { socket -> StallingOutput(socket).also { output = it } },
+            reserveSession = {
+                output.stalled = true
+                true
+            },
+        )
+        pc.respond()
+        shownRequest().answer(true)
+        assertGivesUp(pc, result)
     }
 
     @Test

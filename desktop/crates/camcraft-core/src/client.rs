@@ -27,7 +27,8 @@ use tracing::{debug, error, info, warn};
 
 use crate::pairing::{self, PairingError, PairingHandshake};
 
-/// Commands kept while the phone has not opened the session yet.
+/// Commands kept while the phone has not opened the session yet. Senders wait once this and the
+/// command channel are full.
 const MAX_HELD_COMMANDS: usize = 32;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -591,13 +592,13 @@ where
     // Session-scoped stop flag so a single connection drop does not mutate caller's `shutdown`.
     let session_stop = Arc::new(AtomicBool::new(false));
 
-    // Outbound packet channels: bounded priority channel for HeartbeatPong replies plus main command queue.
+    // Outbound packet channels: bounded priority channels for heartbeats plus main command queue.
     let (cmd_tx, mut cmd_rx) = mpsc::channel::<Packet>(32);
     let (pong_tx, mut pong_rx) = mpsc::channel::<Packet>(4);
+    // Separate from commands: pings must continue while commands wait for the session to open.
+    let (ping_tx, mut ping_rx) = mpsc::channel::<Packet>(1);
     let sender_handle = ClientSender { tx: cmd_tx.clone() };
-    let _ = event_tx
-        .send(ClientEvent::Connected(sender_handle.clone()))
-        .await;
+    let _ = event_tx.send(ClientEvent::Connected(sender_handle)).await;
 
     // Spawn outbound writer task
     let shutdown_writer = shutdown.clone();
@@ -613,6 +614,7 @@ where
             let next_pkt = tokio::select! {
                 biased;
                 Some(p) = pong_rx.recv() => Some(p),
+                Some(p) = ping_rx.recv() => Some(p),
                 _ = session_open_rx.changed(), if !session_open => {
                     session_open = true;
                     continue;
@@ -620,15 +622,13 @@ where
                 () = std::future::ready(()), if session_open && !held.is_empty() => {
                     held.pop_front()
                 }
-                p = cmd_rx.recv() => p,
+                p = cmd_rx.recv(), if session_open || held.len() < MAX_HELD_COMMANDS => p,
             };
             let Some(packet) = next_pkt else {
                 break;
             };
             if !session_open && packet.header.packet_type == PacketType::ControlCmd {
-                if held.len() < MAX_HELD_COMMANDS {
-                    held.push_back(packet);
-                }
+                held.push_back(packet);
                 continue;
             }
             encode_buf.clear();
@@ -647,7 +647,6 @@ where
     // Spawn periodic 1-second heartbeat ping task
     let ping_shutdown = shutdown.clone();
     let ping_stop = session_stop.clone();
-    let ping_sender = sender_handle;
     let ping_interval = config.ping_interval;
     let ping_task = tokio::spawn(async move {
         let mut interval = tokio::time::interval(ping_interval);
@@ -656,7 +655,8 @@ where
 
         while !ping_shutdown.load(Ordering::Relaxed) && !ping_stop.load(Ordering::Relaxed) {
             interval.tick().await;
-            if ping_sender.send_ping().await.is_err() {
+            let ping = Packet::heartbeat_ping(current_time_us());
+            if ping_tx.send(ping).await.is_err() {
                 break;
             }
             debug!("Sent HEARTBEAT_PING (0xFE)");

@@ -188,6 +188,41 @@ async fn shows_matching_code_and_holds_commands_until_the_session_opens() {
 }
 
 #[tokio::test]
+async fn many_early_commands_all_arrive_and_do_not_stop_heartbeats() {
+    const COMMANDS: usize = 200;
+    let (mut pc, listener) = Pc::start("many").await;
+    let mut phone = Phone::accept(&listener).await;
+    let sender = pc
+        .wait_for(|e| match e {
+            ClientEvent::Connected(sender) => Some(sender),
+            _ => None,
+        })
+        .await;
+    let sending = tokio::spawn(async move {
+        for _ in 0..COMMANDS {
+            sender.send_cmd(ControlCmd::RequestKeyframe).await.unwrap();
+        }
+    });
+    phone.challenge().await;
+    // Long enough for the commands to fill every queue.
+    assert!(phone.next(Duration::from_millis(200)).await.is_none());
+
+    timeout(TIMEOUT, phone.stream.read_buf(&mut phone.buffer))
+        .await
+        .expect("heartbeats stopped")
+        .unwrap();
+
+    phone.send_status(PairState::Approved).await;
+    phone.open_session().await;
+    for i in 0..COMMANDS {
+        let packet = phone.next(TIMEOUT).await;
+        let packet = packet.unwrap_or_else(|| panic!("command {i} was lost"));
+        assert_eq!(packet.header.packet_type, PacketType::ControlCmd);
+    }
+    sending.await.unwrap();
+}
+
+#[tokio::test]
 async fn refusals_are_final_even_when_reconnect_is_enabled() {
     for (name, state) in [
         ("denied", PairState::Denied),

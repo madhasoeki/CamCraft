@@ -129,7 +129,7 @@ class PairingGate(
         reserveSession: suspend () -> Boolean,
     ): AuthorizedDesktop? {
         if (isSessionActive()) {
-            transport.sendStatus(PairState.BUSY)
+            sendInTime(transport, PairStatus(PairState.BUSY).toPacket(nowUs()))
             return null
         }
         val input = PushbackInputStream(transport.input)
@@ -137,7 +137,8 @@ class PairingGate(
 
         val nonce = ByteArray(Pairing.NONCE_BYTES).also(random::nextBytes)
         val commitment = Pairing.commitment(nonce)
-        transport.send(
+        sendInTime(
+            transport,
             PairChallenge(Pairing.VERSION, Pairing.encodeHex(commitment)).toPacket(nowUs()),
         )
 
@@ -149,7 +150,7 @@ class PairingGate(
         val publicKeyBytes = Pairing.decodeHex(response.publicKey)
         val clientNonce = Pairing.decodeHex(response.clientNonce)
         if (publicKeyBytes == null || clientNonce == null || !Pairing.verify(commitment, response)) {
-            transport.sendStatus(PairState.INVALID)
+            sendInTime(transport, PairStatus(PairState.INVALID).toPacket(nowUs()))
             return null
         }
         // Re-encoded so that upper- and lowercase hex name the same PC.
@@ -163,11 +164,11 @@ class PairingGate(
                 timeoutMs = approvalTimeoutMs,
             )
             if (!prompt.tryShow(request)) {
-                transport.sendStatus(PairState.BUSY)
+                sendInTime(transport, PairStatus(PairState.BUSY).toPacket(nowUs()))
                 return null
             }
             val outcome = try {
-                transport.send(PairReveal(Pairing.encodeHex(nonce)).toPacket(nowUs()))
+                sendInTime(transport, PairReveal(Pairing.encodeHex(nonce)).toPacket(nowUs()))
                 closingAfter(approvalTimeoutMs + CLOSE_GRACE_MS, transport) {
                     awaitDecision(transport, input, packets, request)
                 }
@@ -175,7 +176,7 @@ class PairingGate(
                 prompt.dismiss(request)
             }
             if (outcome != PairState.APPROVED) {
-                outcome?.let { transport.sendStatus(it) }
+                outcome?.let { sendInTime(transport, PairStatus(it).toPacket(nowUs())) }
                 return null
             }
             store.add(PairedDesktop(publicKey, request.clientName))
@@ -183,10 +184,10 @@ class PairingGate(
 
         // Another PC may have started streaming while the user was deciding.
         if (!reserveSession()) {
-            transport.sendStatus(PairState.BUSY)
+            sendInTime(transport, PairStatus(PairState.BUSY).toPacket(nowUs()))
             return null
         }
-        transport.sendStatus(PairState.APPROVED)
+        sendInTime(transport, PairStatus(PairState.APPROVED).toPacket(nowUs()))
         return AuthorizedDesktop(publicKey, packets)
     }
 
@@ -264,6 +265,10 @@ class PairingGate(
             watchdog.cancel()
         }
     }
+
+    /** Sends [packet], closing the transport if a peer that stopped reading blocks the write. */
+    private suspend fun sendInTime(transport: Transport, packet: CcftPacket) =
+        closingAfter(responseTimeoutMs, transport) { transport.send(packet) }
 
     private fun Transport.send(packet: CcftPacket) = packet.encodeTo(output, flush = true)
 

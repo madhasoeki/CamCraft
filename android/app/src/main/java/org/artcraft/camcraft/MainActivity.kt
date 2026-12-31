@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -134,12 +135,15 @@ class MainActivity : ComponentActivity() {
                     }
 
                     pairingRequest?.let { request ->
-                        PairingRequestDialog(
-                            clientName = request.clientName,
-                            address = request.address,
-                            code = request.code,
-                            onAnswer = request::answer,
-                        )
+                        // A new dialog per request, so a press never carries over to another PC.
+                        key(request) {
+                            PairingRequestDialog(
+                                clientName = request.clientName,
+                                address = request.address,
+                                code = request.code,
+                                onAnswer = request::answer,
+                            )
+                        }
                     }
                 }
             }
