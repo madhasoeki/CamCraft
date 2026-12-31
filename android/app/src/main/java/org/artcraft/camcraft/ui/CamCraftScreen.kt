@@ -179,7 +179,7 @@ private fun Header(state: StreamServiceState, onOpenSettings: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Image(
-            painter = painterResource(id = R.drawable.ic_camcraft_brand_mark),
+            painter = painterResource(id = R.drawable.camcraft_logo),
             contentDescription = null,
             modifier = Modifier.size(36.dp),
         )

@@ -31,6 +31,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -143,7 +144,7 @@ private fun StageMessage(
     ) {
         if (showLogo) {
             Image(
-                painter = painterResource(id = R.drawable.ic_camcraft_brand_mark),
+                painter = painterResource(id = R.drawable.camcraft_logo),
                 contentDescription = null,
                 modifier = Modifier
                     .padding(bottom = 8.dp)
@@ -253,7 +254,12 @@ private fun Viewfinder(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    // FILL_CENTER makes the picture larger than this box. Unclipped, it covers the header and controls.
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds(),
+    ) {
         AndroidView(
             factory = { context ->
                 PreviewView(context).apply {
