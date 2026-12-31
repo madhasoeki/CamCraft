@@ -888,16 +888,23 @@ fn print_stats(stats: &StreamStats) {
         stats.fps, stats.bitrate_mbps, stats.rtt_ms, stats.total_frames, mb, stats.keyframe_count
     );
     if let Some(l) = &stats.latency {
+        let ms = |value: Option<f64>| value.map_or("unknown".to_owned(), |v| format!("{v:.1}"));
+        let camera_ms = l.phone.and_then(|p| p.camera_ms);
+        let encode_label = if l.phone.is_some() && camera_ms.is_none() {
+            "Camera+encode"
+        } else {
+            "Encode"
+        };
         println!(
-            "[LATENCY] Total: {:.1} ms (±{:.1}, max {:.1}) | Without camera: {:.1} | Camera: {:.1} | Encode: {:.1} | Phone send: {:.1} | Network: {:.1} | Decode: {:.1} | Virtual camera: {:.1}",
+            "[LATENCY] Total: {:.1} ms (±{:.1}, max {:.1}) | Without camera: {} | Camera: {} | {encode_label}: {} | Phone send: {} | Network: {} | Decode: {:.1} | Virtual camera: {:.1}",
             l.total_ms,
             l.clock_error_ms,
             l.max_total_ms,
-            l.added_ms(),
-            l.camera_ms,
-            l.encode_ms,
-            l.phone_send_ms,
-            l.network_ms,
+            ms(l.added_ms()),
+            ms(camera_ms),
+            ms(l.phone.map(|p| p.encode_ms)),
+            ms(l.phone.map(|p| p.send_ms)),
+            ms(l.phone.map(|p| p.network_ms)),
             l.decode_ms,
             l.output_ms
         );

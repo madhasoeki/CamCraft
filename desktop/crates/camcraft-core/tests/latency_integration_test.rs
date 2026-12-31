@@ -88,20 +88,26 @@ async fn run_phone(listener: TcpListener, reports_timing: bool) {
     let config = Packet::video_config(phone_clock_us(), Bytes::from_static(SPS_PPS_64X64));
     let mut out = BytesMut::new();
     config.encode(&mut out);
-    let mut last_pts_us = 0;
+    let (mut first_pts_us, mut last_pts_us, mut sent_frames) = (0, 0, 0);
     let mut frames = tokio::time::interval(Duration::from_millis(16));
     loop {
         tokio::select! {
             _ = frames.tick() => {
                 let captured_us = phone_clock_us() - ENCODE_US;
+                if sent_frames == 0 {
+                    first_pts_us = captured_us;
+                }
                 last_pts_us = captured_us;
+                sent_frames += 1;
                 Packet::video_frame(1, captured_us, Bytes::from_static(IDR_64X64)).encode(&mut out);
             }
             Some(ping_pts) = ping_rx.recv() => {
-                let pong = if reports_timing {
+                let pong = if reports_timing && sent_frames > 0 {
                     let timing = PongTiming {
                         clock_us: phone_clock_us(),
+                        first_pts_us,
                         last_pts_us,
+                        frames: std::mem::take(&mut sent_frames),
                         camera_us: 15_000,
                         encode_us: ENCODE_US as u32 - 15_000,
                         send_us: 0,
@@ -188,10 +194,11 @@ async fn measures_latency_across_unrelated_clocks() {
         .await
         .latency
         .expect("latency is measured");
-    let stages = latency.camera_ms
-        + latency.encode_ms
-        + latency.phone_send_ms
-        + latency.network_ms
+    let phone = latency.phone.expect("no frame was dropped");
+    let stages = phone.camera_ms.expect("camera time is known")
+        + phone.encode_ms
+        + phone.send_ms
+        + phone.network_ms
         + latency.decode_ms
         + latency.output_ms;
     assert!(

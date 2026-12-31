@@ -436,8 +436,12 @@ impl PacketHeader {
 pub struct PongTiming {
     /// Current time of the clock that stamps video frames, in microseconds.
     pub clock_us: u64,
-    /// Timestamp of the newest frame in the averages below, which start after the previous report.
+    /// Timestamp of the oldest frame in the averages below.
+    pub first_pts_us: u64,
+    /// Timestamp of the newest frame in the averages below.
     pub last_pts_us: u64,
+    /// Number of frames in the averages: every frame sent from the oldest to the newest.
+    pub frames: u32,
     /// Average time from camera timestamp until the camera finished the frame, or 0 if unknown.
     pub camera_us: u32,
     /// Average time from there to the encoded frame.
@@ -448,7 +452,7 @@ pub struct PongTiming {
 
 impl PongTiming {
     /// Encoded size in bytes.
-    pub const LEN: usize = 28;
+    pub const LEN: usize = 40;
 }
 
 /// A complete CCFT v1 packet comprising a 20-byte header and binary payload.
@@ -540,7 +544,9 @@ impl Packet {
     pub fn heartbeat_pong_with_timing(pts_us: u64, timing: PongTiming) -> Self {
         let mut payload = BytesMut::with_capacity(PongTiming::LEN);
         payload.put_u64(timing.clock_us);
+        payload.put_u64(timing.first_pts_us);
         payload.put_u64(timing.last_pts_us);
+        payload.put_u32(timing.frames);
         payload.put_u32(timing.camera_us);
         payload.put_u32(timing.encode_us);
         payload.put_u32(timing.send_us);
@@ -563,7 +569,9 @@ impl Packet {
         let mut payload = self.payload.as_ref();
         Some(PongTiming {
             clock_us: payload.get_u64(),
+            first_pts_us: payload.get_u64(),
             last_pts_us: payload.get_u64(),
+            frames: payload.get_u32(),
             camera_us: payload.get_u32(),
             encode_us: payload.get_u32(),
             send_us: payload.get_u32(),
@@ -1034,7 +1042,9 @@ mod tests {
     fn pong_timing_matches_the_shared_vector_and_is_optional() {
         let timing = PongTiming {
             clock_us: 0x0102_0304_0506_0708,
-            last_pts_us: 0x1112_1314_1516_1718,
+            first_pts_us: 0x1112_1314_1516_1718,
+            last_pts_us: 0x2122_2324_2526_2728,
+            frames: 59,
             camera_us: 60_000,
             encode_us: 21_500,
             send_us: 900,
@@ -1044,8 +1054,9 @@ mod tests {
         assert_eq!(
             packet.payload.as_ref(),
             &[
-                1, 2, 3, 4, 5, 6, 7, 8, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0, 0, 0xEA,
-                0x60, 0, 0, 0x53, 0xFC, 0, 0, 0x03, 0x84
+                1, 2, 3, 4, 5, 6, 7, 8, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x21, 0x22,
+                0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0, 0, 0, 59, 0, 0, 0xEA, 0x60, 0, 0, 0x53,
+                0xFC, 0, 0, 0x03, 0x84
             ]
         );
         let mut buffer = BytesMut::new();
@@ -1056,7 +1067,7 @@ mod tests {
 
         assert_eq!(Packet::heartbeat_pong(77).pong_timing(), None);
         let mut short = packet.clone();
-        short.payload.truncate(27);
+        short.payload.truncate(39);
         assert_eq!(short.pong_timing(), None);
         let mut longer = packet.payload.to_vec();
         longer.extend_from_slice(b"future");
