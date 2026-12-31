@@ -120,9 +120,8 @@ fn render_wifi_footer(app: &mut CamCraftApp, ui: &mut egui::Ui, chosen: &mut Opt
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let address = app.wifi_endpoint.trim().to_owned();
             let clicked = ui
-                .add_enabled_ui(!address.is_empty(), |ui| {
+                .add_enabled_ui(!app.wifi_endpoint.trim().is_empty(), |ui| {
                     theme::button(ui, "Connect", ButtonKind::Secondary).clicked()
                 })
                 .inner;
@@ -139,8 +138,10 @@ fn render_wifi_footer(app: &mut CamCraftApp, ui: &mut egui::Ui, chosen: &mut Opt
                 edit.request_focus();
             }
             let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if clicked || (entered && !address.is_empty()) {
-                *chosen = Some(address);
+            // Read after the field, which may have changed in this frame.
+            let address = app.wifi_endpoint.trim();
+            if (clicked || entered) && !address.is_empty() {
+                *chosen = Some(address.to_owned());
             }
         });
     });

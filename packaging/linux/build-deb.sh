@@ -82,6 +82,11 @@ install -Dm644 "${REPO_ROOT}/README.md" "${PKG_ROOT}/usr/share/doc/camcraft/READ
     cat "${REPO_ROOT}/LICENSE-MIT"
     echo ""
     cat "${REPO_ROOT}/LICENSE-APACHE"
+    echo ""
+    echo "Files: desktop/crates/camcraft-gui/assets/fonts/*"
+    echo "License: OFL-1.1"
+    echo ""
+    cat "${REPO_ROOT}/desktop/crates/camcraft-gui/assets/fonts/OFL-Inter.txt"
 } > "${PKG_ROOT}/usr/share/doc/camcraft/copyright"
 chmod 0644 "${PKG_ROOT}/usr/share/doc/camcraft/copyright"
 

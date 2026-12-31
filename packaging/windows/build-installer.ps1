@@ -41,6 +41,7 @@ Copy-Item (Join-Path $ReleaseDir "camcraft-gui.exe") $PortableDir
 Copy-Item (Join-Path $ReleaseDir "camcraft-cli.exe") $PortableDir
 Copy-Item (Join-Path $ReleaseDir "camcraft_vcam_dshow.dll") $PortableDir
 Copy-Item (Join-Path $PSScriptRoot "camcraft.ico") $PortableDir
+Copy-Item (Join-Path $PSScriptRoot "..\..\desktop\crates\camcraft-gui\assets\fonts\OFL-Inter.txt") $PortableDir
 Copy-Item (Join-Path $PSScriptRoot "register-vcam.bat") $PortableDir
 Copy-Item (Join-Path $PSScriptRoot "unregister-vcam.bat") $PortableDir
 Compress-Archive -Path (Join-Path $PortableDir "*") -DestinationPath $PortableZip -Force
@@ -60,6 +61,7 @@ Copy-Item (Join-Path $ReleaseDir "camcraft-gui.exe") $PayloadDir
 Copy-Item (Join-Path $ReleaseDir "camcraft-cli.exe") $PayloadDir
 Copy-Item (Join-Path $ReleaseDir "camcraft_vcam_dshow.dll") $PayloadDir
 Copy-Item (Join-Path $PSScriptRoot "camcraft.ico") $PayloadDir
+Copy-Item (Join-Path $PSScriptRoot "..\..\desktop\crates\camcraft-gui\assets\fonts\OFL-Inter.txt") $PayloadDir
 Compress-Archive -Path (Join-Path $PayloadDir "*") -DestinationPath $PayloadZip -Force
 
 $outStream = [System.IO.File]::Open($SetupOut, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)

@@ -83,7 +83,8 @@ CamCraft turns an Android smartphone into a local, ultra-low-latency
 
 %prep
 # Stage license and doc files in the RPM build directory for %%license and %%doc.
-cp -f "%{camcraft_srcdir}/LICENSE-MIT" "%{camcraft_srcdir}/LICENSE-APACHE" "%{camcraft_srcdir}/README.md" .
+cp -f "%{camcraft_srcdir}/LICENSE-MIT" "%{camcraft_srcdir}/LICENSE-APACHE" "%{camcraft_srcdir}/README.md" \
+    "%{camcraft_srcdir}/desktop/crates/camcraft-gui/assets/fonts/OFL-Inter.txt" .
 
 %build
 # Pre-built release binaries are supplied via %%{_bindir} (or desktop/target/release).
@@ -122,7 +123,7 @@ update-desktop-database -q /usr/share/applications >/dev/null 2>&1 || :
 gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || :
 
 %files
-%license LICENSE-MIT LICENSE-APACHE
+%license LICENSE-MIT LICENSE-APACHE OFL-Inter.txt
 %doc README.md
 %attr(0755,root,root) /usr/bin/camcraft-gui
 %attr(0755,root,root) /usr/bin/camcraft-cli

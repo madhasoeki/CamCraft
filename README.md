@@ -81,8 +81,8 @@ Portable archives (`camcraft-desktop-windows-x86_64.zip`, `camcraft-desktop-fedo
 ### 2. Virtual Camera, Virtual Mic & USB Setup
 
 #### Windows (No OBS or External Codecs Required)
-- **Standalone DirectShow Virtual Camera:** Click **Register CamCraft Virtual Camera (Admin)** once in the GUI **Connect** tab (or run `register-vcam.bat` / `camcraft-cli register-vcam`). Zoom, Discord, Chrome/Edge, Teams, and OBS will detect **CamCraft Virtual Camera** directly. If you already use OBS 30+, CamCraft can also fall back to **OBS Virtual Camera** (`--vcam-backend obs`).
-- **Virtual Microphone (WASAPI):** Install a virtual audio cable driver such as [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) or VoiceMeeter. CamCraft auto-detects `CABLE Input` / virtual cables (or pick any playback device in **Audio → Output Target Device** / `--vmic-device`). Select the corresponding **CABLE Output** as your microphone in Discord, Zoom, or OBS.
+- **Standalone DirectShow Virtual Camera:** Click **Install** once under **Settings → Virtual camera** (or run `register-vcam.bat` / `camcraft-cli register-vcam`). Zoom, Discord, Chrome/Edge, Teams, and OBS will detect **CamCraft Virtual Camera** directly. If you already use OBS 30+, CamCraft can also fall back to **OBS Virtual Camera** (`--vcam-backend obs`).
+- **Virtual Microphone (WASAPI):** Install a virtual audio cable driver such as [VB-Audio Virtual Cable](https://vb-audio.com/Cable/) or VoiceMeeter. CamCraft auto-detects `CABLE Input` / virtual cables (or pick any playback device under **Settings → Virtual microphone** / `--vmic-device`). Select the corresponding **CABLE Output** as your microphone in Discord, Zoom, or OBS.
 - **USB & Wi-Fi:** Connect over Wi-Fi LAN (`mDNS` auto-discovery) or USB via ADB (`adb` on `PATH` / Android Studio `platform-tools`, with **USB Debugging** enabled on your phone).
 
 #### Linux (Zero-Setup Virtual Camera & Plug-and-Play USB)
@@ -168,7 +168,7 @@ camcraft-cli update
 ```
 
 ### In-App Updates
-- **Desktop GUI:** Checks GitHub Releases silently at startup and shows a non-intrusive top banner when a new version is available. AppImage and portable installs update in place with a **Restart Now** prompt; `.rpm` / `.deb` installs download and verify the package with `SHA256SUMS.txt`, launch your system installer, and display the exact terminal command if needed. You can also check manually under **Connect → App Version & Updates**.
+- **Desktop GUI:** Checks GitHub Releases silently at startup and shows a non-intrusive top banner when a new version is available. AppImage and portable installs update in place with a **Restart** prompt; `.rpm` / `.deb` installs download and verify the package with `SHA256SUMS.txt`, launch your system installer, and display the exact terminal command if needed. You can also check manually under **Settings → Updates**.
 - **Desktop CLI:** Run `camcraft-cli update` (updates AppImage/portable binaries in place, or downloads and verifies the `.rpm`/`.deb` package and prints the install command).
 - **Android:** Checks GitHub Releases at startup (or tap the version badge e.g. `v0.3.0` in the top status card), verifies `SHA256SUMS.txt`, and opens the Android installer directly.
 

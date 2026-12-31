@@ -29,6 +29,8 @@ pub(crate) const DEBOUNCE_DURATION: Duration = Duration::from_millis(50);
 
 /// How long a video setting must stay the same before it is sent. Each change restarts the camera.
 const STREAM_SETTLE_DURATION: Duration = Duration::from_millis(300);
+/// How long the app waits for the phone to answer changed video settings.
+const STREAM_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) const STANDARD_RESOLUTIONS: &[(u32, u32)] = &[(1280, 720), (1920, 1080), (3840, 2160)];
 
@@ -112,54 +114,114 @@ impl StreamPresetSnapshot {
     }
 }
 
-/// Video settings that the user picked and the phone does not use yet.
+/// What to do about the video settings in this frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct StreamEdit {
-    preset: StreamPresetSnapshot,
-    changed_at: Instant,
-    sent: bool,
-}
-
-/// What to do with a [`StreamEdit`] in this frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StreamEditStep {
-    /// There is nothing to send, or the phone has not answered yet.
     Nothing,
     /// Look again after this time.
     Wait(Duration),
+    /// Send the settings on screen to the phone.
     Send,
+    /// The phone never answered. Show the settings it uses.
+    Revert(StreamPresetSnapshot),
 }
 
-/// Tracks the video settings on screen (`current`) against the ones in use (`applied`), and
-/// decides when to send them. A slider that is still held down is never sent.
-fn step_stream_edit(
-    edit: &mut Option<StreamEdit>,
-    applied: Option<&StreamPresetSnapshot>,
-    current: StreamPresetSnapshot,
-    pointer_down: bool,
-    now: Instant,
-) -> StreamEditStep {
-    if applied.is_none_or(|applied| *applied == current) {
-        *edit = None;
-        return StreamEditStep::Nothing;
+/// Follows video settings from the user's choice until the phone uses them.
+///
+/// Answers do not say which command they belong to, so only one command is open at a time.
+#[derive(Debug, Default)]
+struct StreamEdits {
+    /// What the phone uses, as far as it has told us.
+    applied: Option<StreamPresetSnapshot>,
+    /// What was sent and not answered yet.
+    in_flight: Option<(StreamPresetSnapshot, Instant)>,
+    /// What the user picked after that, and when it last changed.
+    edit: Option<(StreamPresetSnapshot, Instant)>,
+}
+
+impl StreamEdits {
+    fn reset(&mut self, applied: Option<StreamPresetSnapshot>) {
+        *self = Self {
+            applied,
+            ..Self::default()
+        };
     }
-    let edit = match edit {
-        Some(edit) if edit.preset == current => edit,
-        _ => edit.insert(StreamEdit {
-            preset: current,
-            changed_at: now,
-            sent: false,
-        }),
-    };
-    if edit.sent || pointer_down {
-        return StreamEditStep::Nothing;
+
+    /// Whether the user has picked something that was not sent yet.
+    fn has_newer_choice(&self, current: &StreamPresetSnapshot) -> bool {
+        let known = self.in_flight.as_ref().map(|(preset, _)| preset);
+        known
+            .or(self.applied.as_ref())
+            .is_some_and(|known| known != current)
     }
-    let settled = now.saturating_duration_since(edit.changed_at);
-    if settled < STREAM_SETTLE_DURATION {
-        return StreamEditStep::Wait(STREAM_SETTLE_DURATION - settled);
+
+    /// Decides when to send `current`, the settings on screen. A slider that is still held down
+    /// is never sent.
+    fn step(
+        &mut self,
+        current: &StreamPresetSnapshot,
+        pointer_down: bool,
+        now: Instant,
+    ) -> StreamEditStep {
+        let newer = self.has_newer_choice(current);
+        if !newer {
+            self.edit = None;
+        } else if self
+            .edit
+            .as_ref()
+            .is_none_or(|(preset, _)| preset != current)
+        {
+            self.edit = Some((current.clone(), now));
+        }
+
+        if let Some((_, sent_at)) = &self.in_flight {
+            let waited = now.saturating_duration_since(*sent_at);
+            if waited < STREAM_ANSWER_TIMEOUT {
+                return StreamEditStep::Wait(STREAM_ANSWER_TIMEOUT - waited);
+            }
+            self.in_flight = None;
+            if !newer {
+                return self
+                    .applied
+                    .clone()
+                    .map_or(StreamEditStep::Nothing, StreamEditStep::Revert);
+            }
+        }
+
+        let Some((_, changed_at)) = &self.edit else {
+            return StreamEditStep::Nothing;
+        };
+        if pointer_down {
+            return StreamEditStep::Nothing;
+        }
+        let settled = now.saturating_duration_since(*changed_at);
+        if settled < STREAM_SETTLE_DURATION {
+            return StreamEditStep::Wait(STREAM_SETTLE_DURATION - settled);
+        }
+        self.edit = None;
+        self.in_flight = Some((current.clone(), now));
+        StreamEditStep::Send
     }
-    edit.sent = true;
-    StreamEditStep::Send
+
+    /// Handles an answer and returns the settings to show, or `None` to keep those on screen.
+    fn answer(
+        &mut self,
+        ok: bool,
+        reported: Option<StreamPresetSnapshot>,
+        current: &StreamPresetSnapshot,
+    ) -> Option<StreamPresetSnapshot> {
+        let newer = self.has_newer_choice(current);
+        // The old settings in a good answer belong to an earlier command, such as zoom.
+        let about_older_command = ok && (reported.is_none() || reported == self.applied);
+        if reported.is_some() {
+            self.applied = reported;
+        }
+        if self.in_flight.is_some() && about_older_command {
+            return None;
+        }
+        self.in_flight = None;
+        if newer { None } else { self.applied.clone() }
+    }
 }
 
 pub(crate) struct CamCraftApp {
@@ -221,8 +283,7 @@ pub(crate) struct CamCraftApp {
     pub(crate) selected_height: u32,
     pub(crate) selected_fps: u32,
     pub(crate) bitrate_mbps: u32,
-    pub(crate) applied_stream: Option<StreamPresetSnapshot>,
-    stream_edit: Option<StreamEdit>,
+    stream_edits: StreamEdits,
 
     pub(crate) zoom_ratio: f32,
     pub(crate) exposure_ev: f32,
@@ -316,8 +377,7 @@ impl CamCraftApp {
             selected_height: 1080,
             selected_fps: 60,
             bitrate_mbps: 12,
-            applied_stream: None,
-            stream_edit: None,
+            stream_edits: StreamEdits::default(),
             zoom_ratio: 1.0,
             exposure_ev: 0.0,
             autofocus: true,
@@ -386,7 +446,7 @@ impl CamCraftApp {
                     self.audio_level = AudioLevelMetrics::silence(self.audio_muted);
                     self.smoothed_level_norm = 0.0;
                     self.peak_hold_norm = 0.0;
-                    self.stream_edit = None;
+                    self.stream_edits.reset(None);
                     self.status_message = Some(reason);
                 }
                 GuiUpdate::Hello(hello) => {
@@ -603,8 +663,7 @@ impl CamCraftApp {
         self.device_name = None;
         self.vmic_active = false;
         self.vmic_error = None;
-        self.applied_stream = None;
-        self.stream_edit = None;
+        self.stream_edits.reset(None);
         self.audio_level = AudioLevelMetrics::silence(false);
         self.smoothed_level_norm = 0.0;
         self.peak_hold_norm = 0.0;
@@ -619,29 +678,25 @@ impl CamCraftApp {
         self.show_address_entry = false;
         let preset = StreamPresetSnapshot::from_state(&hello.active_state);
         self.show_stream_preset(preset.clone());
-        self.applied_stream = Some(preset);
-        self.stream_edit = None;
+        self.stream_edits.reset(Some(preset));
         self.sync_image_settings(&hello.active_state);
         self.sync_audio_settings(&hello.active_state);
     }
 
     fn apply_ack(&mut self, ack: ControlAck) {
-        let refused_edit = !ack.ok && self.stream_edit.as_ref().is_some_and(|edit| edit.sent);
-        // Keep what the user changed after the last command was sent.
-        let unsent_edit = self.stream_edit.as_ref().is_some_and(|edit| !edit.sent);
-
+        let reported = ack
+            .active_state
+            .as_ref()
+            .map(StreamPresetSnapshot::from_state);
+        let current = self.current_stream_preset();
+        if let Some(preset) = self.stream_edits.answer(ack.ok, reported, &current) {
+            self.show_stream_preset(preset);
+        }
         if let Some(state) = &ack.active_state {
-            self.applied_stream = Some(StreamPresetSnapshot::from_state(state));
             self.sync_audio_settings(state);
             if ack.ok && !self.params_dirty {
                 self.sync_image_settings(state);
             }
-        }
-        if (refused_edit || (ack.ok && ack.active_state.is_some() && !unsent_edit))
-            && let Some(applied) = self.applied_stream.clone()
-        {
-            self.show_stream_preset(applied);
-            self.stream_edit = None;
         }
 
         if ack.ok {
@@ -798,15 +853,13 @@ impl CamCraftApp {
         }
         let current = self.current_stream_preset();
         let pointer_down = ctx.input(|i| i.pointer.any_down());
-        match step_stream_edit(
-            &mut self.stream_edit,
-            self.applied_stream.as_ref(),
-            current,
-            pointer_down,
-            Instant::now(),
-        ) {
+        match self
+            .stream_edits
+            .step(&current, pointer_down, Instant::now())
+        {
             StreamEditStep::Nothing => {}
             StreamEditStep::Wait(time) => ctx.request_repaint_after(time),
+            StreamEditStep::Revert(preset) => self.show_stream_preset(preset),
             StreamEditStep::Send => {
                 self.session
                     .send(GuiCommand::SendControlCmd(ControlCmd::ConfigureStream {
@@ -1084,8 +1137,12 @@ impl CamCraftApp {
         panels::render_update_strip(self, ui);
         panels::render_problem_strip(self, ui);
 
-        // The phone is only ready after it has introduced itself.
-        let live = self.view == AppView::Main && self.is_busy() && self.device_name.is_some();
+        // The phone is only ready after it has introduced itself. After a lost connection it can
+        // ask for pairing again, and then the code matters more than the last picture.
+        let live = self.view == AppView::Main
+            && self.is_busy()
+            && self.device_name.is_some()
+            && self.pairing_code.is_none();
         if live {
             egui::Panel::right("inspector")
                 .resizable(true)
@@ -1316,19 +1373,21 @@ mod tests {
         }
     }
 
+    fn edits_with_applied(bitrate_mbps: u32) -> StreamEdits {
+        let mut edits = StreamEdits::default();
+        edits.reset(Some(preset(bitrate_mbps)));
+        edits
+    }
+
     #[test]
     fn stream_edit_is_sent_once_after_it_settles() {
         let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
-        let applied = preset(12);
-        let mut edit = None;
+        let mut edits = edits_with_applied(12);
         let mut step = |mbps, pointer_down, ms| {
-            step_stream_edit(
-                &mut edit,
-                Some(&applied),
-                preset(mbps),
+            edits.step(
+                &preset(mbps),
                 pointer_down,
-                at(ms),
+                start + Duration::from_millis(ms),
             )
         };
 
@@ -1342,18 +1401,92 @@ mod tests {
             StreamEditStep::Wait(STREAM_SETTLE_DURATION)
         );
         assert_eq!(step(24, false, 1_300), StreamEditStep::Send);
-        assert_eq!(step(24, false, 2_000), StreamEditStep::Nothing);
-        // Back to the value in use: nothing is left to send.
-        assert_eq!(step(12, false, 2_100), StreamEditStep::Nothing);
-        assert!(edit.is_none());
+        assert!(matches!(step(24, false, 2_000), StreamEditStep::Wait(_)));
+        assert_eq!(
+            edits.answer(true, Some(preset(24)), &preset(24)),
+            Some(preset(24))
+        );
+        assert_eq!(
+            edits.step(&preset(24), false, start + Duration::from_secs(60)),
+            StreamEditStep::Nothing
+        );
+    }
+
+    #[test]
+    fn choice_made_while_waiting_for_the_phone_is_sent_afterwards() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        for ok in [true, false] {
+            let mut edits = edits_with_applied(12);
+            edits.step(&preset(20), false, at(0));
+            assert_eq!(
+                edits.step(&preset(20), false, at(300)),
+                StreamEditStep::Send
+            );
+
+            // Another value, or back to the old one, before the phone answers.
+            let choice = preset(if ok { 12 } else { 8 });
+            assert!(matches!(
+                edits.step(&choice, false, at(400)),
+                StreamEditStep::Wait(_)
+            ));
+            let reported = preset(if ok { 20 } else { 12 });
+            assert_eq!(edits.answer(ok, Some(reported), &choice), None);
+            assert_eq!(edits.step(&choice, false, at(800)), StreamEditStep::Send);
+        }
+    }
+
+    #[test]
+    fn answer_in_the_same_frame_keeps_a_choice_that_was_not_stepped_yet() {
+        let start = Instant::now();
+        let mut edits = edits_with_applied(12);
+        edits.step(&preset(20), false, start);
+        edits.step(&preset(20), false, start + STREAM_SETTLE_DURATION);
+        assert_eq!(edits.answer(true, Some(preset(20)), &preset(30)), None);
+        assert!(edits.has_newer_choice(&preset(30)));
+    }
+
+    #[test]
+    fn answer_to_an_earlier_command_does_not_end_the_wait() {
+        let start = Instant::now();
+        let mut edits = edits_with_applied(12);
+        edits.step(&preset(20), false, start);
+        edits.step(&preset(20), false, start + STREAM_SETTLE_DURATION);
+        // A zoom command from before still reports the old bitrate.
+        assert_eq!(edits.answer(true, Some(preset(12)), &preset(20)), None);
+        assert!(edits.in_flight.is_some());
+        assert_eq!(
+            edits.answer(true, Some(preset(20)), &preset(20)),
+            Some(preset(20))
+        );
+        assert!(edits.in_flight.is_none());
+    }
+
+    #[test]
+    fn refused_or_unanswered_settings_go_back_to_the_ones_in_use() {
+        let start = Instant::now();
+        let sent_at = start + STREAM_SETTLE_DURATION;
+        let send = || {
+            let mut edits = edits_with_applied(12);
+            edits.step(&preset(20), false, start);
+            assert_eq!(
+                edits.step(&preset(20), false, sent_at),
+                StreamEditStep::Send
+            );
+            edits
+        };
+        assert_eq!(send().answer(false, None, &preset(20)), Some(preset(12)));
+        assert_eq!(
+            send().step(&preset(20), false, sent_at + STREAM_ANSWER_TIMEOUT),
+            StreamEditStep::Revert(preset(12))
+        );
     }
 
     #[test]
     fn stream_edit_is_not_sent_before_the_phone_reports_its_settings() {
-        let mut edit = None;
-        let step = step_stream_edit(&mut edit, None, preset(20), false, Instant::now());
+        let mut edits = StreamEdits::default();
+        let step = edits.step(&preset(20), false, Instant::now());
         assert_eq!(step, StreamEditStep::Nothing);
-        assert!(edit.is_none());
     }
 
     #[test]

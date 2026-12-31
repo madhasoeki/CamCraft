@@ -76,6 +76,8 @@ install -Dm644 "${REPO_ROOT}/assets/branding/png/camcraft-app-icon-256.png" \
     "${APPDIR}/usr/share/icons/hicolor/256x256/apps/org.artcraft.camcraft.png"
 install -Dm644 "${REPO_ROOT}/assets/branding/svg/camcraft-symbol-app-icon.svg" \
     "${APPDIR}/usr/share/icons/hicolor/scalable/apps/org.artcraft.camcraft.svg"
+install -Dm644 "${REPO_ROOT}/desktop/crates/camcraft-gui/assets/fonts/OFL-Inter.txt" \
+    "${APPDIR}/usr/share/licenses/camcraft/OFL-Inter.txt"
 ln -sf "org.artcraft.camcraft.png" "${APPDIR}/.DirIcon"
 
 cat > "${APPDIR}/AppRun" <<'EOF'
