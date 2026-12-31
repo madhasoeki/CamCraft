@@ -1,6 +1,6 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
-use crate::session::UsbTransportMode;
+use crate::session::{ConnectionMode, UsbTransportMode};
 use crate::theme::{
     self, COLOR_ACCENT_BLUE, COLOR_BG_STAGE, COLOR_BORDER_SUBTLE, COLOR_STATUS_AMBER,
     COLOR_STATUS_EMERALD, COLOR_TEXT_MUTED, COLOR_TEXT_PRIMARY, COLOR_TEXT_SECONDARY, StudioIcon,
@@ -72,23 +72,31 @@ pub(crate) fn render_preview_canvas(app: &mut CamCraftApp, ui: &mut egui::Ui, si
         } else if let ConnectionStatus::Reconnecting { mode, attempt } = app.status {
             render_reconnecting_stage_card(app, ui, stage_rect, mode.label(), attempt);
         } else if app.is_connected() {
+            let waiting_for_phone = app.status
+                == ConnectionStatus::Connected(ConnectionMode::UsbAoa)
+                && app.stats.total_frames == 0;
+            let (title, hint) = if waiting_for_phone {
+                (
+                    "Waiting for Your Phone",
+                    "If the phone asks about the USB accessory, choose CamCraft and confirm.",
+                )
+            } else {
+                (
+                    "Connected — Waiting for H.264 Keyframe",
+                    "Video will appear as soon as the first IDR frame arrives.",
+                )
+            };
             render_centered_stage_card(ui, stage_rect, |ui| {
                 ui.vertical_centered(|ui| {
                     theme::icon_widget(ui, 26.0, StudioIcon::Camera, COLOR_ACCENT_BLUE);
                     ui.add_space(8.0);
                     ui.label(
-                        egui::RichText::new("Connected — Waiting for H.264 Keyframe")
+                        egui::RichText::new(title)
                             .color(COLOR_TEXT_PRIMARY)
                             .strong(),
                     );
                     ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(
-                            "Video will appear as soon as the first IDR frame arrives.",
-                        )
-                        .color(COLOR_TEXT_MUTED)
-                        .small(),
-                    );
+                    ui.label(egui::RichText::new(hint).color(COLOR_TEXT_MUTED).small());
                 });
             });
         } else {

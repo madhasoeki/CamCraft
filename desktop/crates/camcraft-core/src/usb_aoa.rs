@@ -164,6 +164,12 @@ pub enum UsbAoaError {
     )]
     ReenumerationTimeout(Duration),
 
+    /// The accessory was opened, but no app on the phone sent anything.
+    #[error(
+        "The phone did not answer over USB. Unplug the cable, plug it in again, connect, and choose CamCraft if the phone asks"
+    )]
+    PhoneSilent,
+
     /// Claiming the USB accessory bulk interface failed.
     #[error("failed to claim USB interface {interface}: {source}")]
     ClaimInterface {

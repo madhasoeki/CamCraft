@@ -1769,6 +1769,7 @@ fn format_client_error(err: &ClientError) -> String {
             return "Phone entered USB accessory mode but timed out — tap Allow on the phone prompt and retry"
                 .to_owned();
         }
+        ClientError::UsbAoa(aoa_err @ UsbAoaError::PhoneSilent) => return aoa_err.to_string(),
         ClientError::UsbAoa(aoa_err) => {
             return format!("USB AOA connection failed: {aoa_err}");
         }

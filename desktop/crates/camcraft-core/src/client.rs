@@ -27,6 +27,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::latency::{LatencyBreakdown, LatencyTracker};
 use crate::pairing::{self, PairingError, PairingHandshake};
+use crate::usb_aoa::UsbAoaError;
 
 /// Commands kept while the phone has not opened the session yet. Senders wait once this and the
 /// command channel are full.
@@ -36,6 +37,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Default read inactivity / heartbeat timeout before considering a connection dead.
 pub const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long to wait for the phone's first data over USB AOA. Android asks the user which app may use
+/// the accessory, and nothing arrives until they answer.
+#[cfg(target_os = "linux")]
+const AOA_FIRST_DATA_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Default interval between automatic reconnection attempts after unexpected drops.
 pub const DEFAULT_RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
@@ -536,9 +542,11 @@ async fn run_aoa_client_loop_inner(
         "USB AOA device connected"
     );
 
+    info!("Waiting for the phone; if it asks about the USB accessory, choose CamCraft");
+
     let (stream, aoa_handle) = conn.into_tokio_stream_with_handle(shutdown.clone())?;
     let (reader, writer) = stream.into_split();
-    let loop_res = run_client_stream_loop(
+    let loop_res = run_stream_loop(
         reader,
         writer,
         config,
@@ -546,6 +554,7 @@ async fn run_aoa_client_loop_inner(
         shutdown,
         hello_seen,
         emit_disconnected,
+        Some(AOA_FIRST_DATA_TIMEOUT),
     )
     .await;
 
@@ -586,6 +595,35 @@ const fn opens_session(packet_type: PacketType) -> bool {
 /// Runs the bidirectional CCFT v1 read/write/heartbeat/stats session over an arbitrary
 /// `AsyncRead` + `AsyncWrite` stream pair (TCP socket or USB AOA `UnixStream`).
 pub async fn run_client_stream_loop<R, W>(
+    reader: R,
+    writer: W,
+    config: &ClientConfig,
+    event_tx: mpsc::Sender<ClientEvent>,
+    shutdown: Arc<AtomicBool>,
+    hello_seen: Option<&AtomicBool>,
+    emit_disconnected: bool,
+) -> Result<(), ClientError>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    run_stream_loop(
+        reader,
+        writer,
+        config,
+        event_tx,
+        shutdown,
+        hello_seen,
+        emit_disconnected,
+        None,
+    )
+    .await
+}
+
+/// [`run_client_stream_loop`] that can wait longer than `read_timeout` for the first data, because
+/// over USB the user may still have to confirm a dialog on the phone.
+#[allow(clippy::too_many_arguments)]
+async fn run_stream_loop<R, W>(
     mut reader: R,
     mut writer: W,
     config: &ClientConfig,
@@ -593,6 +631,7 @@ pub async fn run_client_stream_loop<R, W>(
     shutdown: Arc<AtomicBool>,
     hello_seen: Option<&AtomicBool>,
     emit_disconnected: bool,
+    usb_first_data_timeout: Option<Duration>,
 ) -> Result<(), ClientError>
 where
     R: AsyncRead + Unpin + Send + 'static,
@@ -686,6 +725,7 @@ where
     let mut interval_bytes: u64 = 0;
     let mut last_stats_tick = Instant::now();
     let mut last_activity = Instant::now();
+    let mut first_data_timeout = usb_first_data_timeout;
     let mut last_rtt_ms: f64 = 0.0;
     let idle_poll = Duration::from_millis(100)
         .min(config.read_timeout)
@@ -701,7 +741,15 @@ where
                 break;
             }
 
-            if last_activity.elapsed() >= config.read_timeout {
+            if let Some(timeout) = first_data_timeout {
+                if last_activity.elapsed() >= timeout {
+                    warn!(
+                        timeout_secs = timeout.as_secs_f64(),
+                        "Phone sent nothing over USB"
+                    );
+                    return Err(UsbAoaError::PhoneSilent.into());
+                }
+            } else if last_activity.elapsed() >= config.read_timeout {
                 warn!(
                     timeout_secs = config.read_timeout.as_secs_f64(),
                     "Connection read inactivity timeout reached"
@@ -735,6 +783,7 @@ where
                         return Err(ClientError::ConnectionClosed);
                     }
                     last_activity = Instant::now();
+                    first_data_timeout = None;
                 }
                 _ = idle_tick.tick() => {
                     // Periodic wake-up to allow stats update, timeout check, and shutdown check
@@ -1143,6 +1192,60 @@ mod tests {
         let chosen_timeout =
             pick_most_informative_connect_error(vec![unreachable_only, timed_out_2]);
         assert_eq!(chosen_timeout.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn usb_waits_longer_for_the_first_data_only() {
+        const READ_TIMEOUT: Duration = Duration::from_millis(100);
+        const FIRST_DATA_TIMEOUT: Duration = Duration::from_millis(600);
+
+        for phone_answers in [false, true] {
+            let (client_stream, mut phone) = tokio::io::duplex(4096);
+            let (reader, writer) = tokio::io::split(client_stream);
+            let mut config = ClientConfig::new("aoa://usb");
+            config.read_timeout = READ_TIMEOUT;
+            let (event_tx, _event_rx) = mpsc::channel(32);
+            let started = Instant::now();
+            let client = tokio::spawn(async move {
+                run_stream_loop(
+                    reader,
+                    writer,
+                    &config,
+                    event_tx,
+                    Arc::new(AtomicBool::new(false)),
+                    None,
+                    false,
+                    Some(FIRST_DATA_TIMEOUT),
+                )
+                .await
+            });
+
+            if phone_answers {
+                // Later than the read timeout, as when the user takes a moment to confirm.
+                tokio::time::sleep(READ_TIMEOUT * 3).await;
+                assert!(!client.is_finished(), "gave up before the phone answered");
+                let mut out = BytesMut::new();
+                Packet::heartbeat_ping(1).encode(&mut out);
+                phone.write_all(&out).await.expect("write ping");
+            }
+
+            let result = tokio::time::timeout(Duration::from_secs(5), client)
+                .await
+                .expect("session must end")
+                .expect("join");
+            if phone_answers {
+                assert!(
+                    matches!(result, Err(ClientError::HeartbeatTimeout(READ_TIMEOUT))),
+                    "{result:?}"
+                );
+            } else {
+                assert!(
+                    matches!(result, Err(ClientError::UsbAoa(UsbAoaError::PhoneSilent))),
+                    "{result:?}"
+                );
+                assert!(started.elapsed() >= FIRST_DATA_TIMEOUT);
+            }
+        }
     }
 
     #[tokio::test]
