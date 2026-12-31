@@ -26,7 +26,7 @@
     end
   end
   if v == "" then
-    v = "0.2.1"
+    v = "0.3.0"
   end
   v = v:gsub("^[vV]", ""):gsub("-", "~")
   print(v)
@@ -136,6 +136,9 @@ gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || :
 %attr(0644,root,root) /usr/lib/udev/rules.d/70-camcraft-aoa.rules
 
 %changelog
+* Thu Dec 31 2026 ArtCraft <maintainers@artcraft.org> - 0.3.0-1
+- Require phone approval for new PCs on Wi-Fi, show latency per stage, and lower encoder latency on supported Qualcomm phones
+
 * Fri Dec 18 2026 ArtCraft <maintainers@artcraft.org> - 0.2.1-1
 - Fix Android CameraX ResolutionSelector aspect ratio forced to 4:3 on 16:9 targets (#29)
 
