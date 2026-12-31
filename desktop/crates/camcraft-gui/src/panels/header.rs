@@ -20,8 +20,10 @@ pub(crate) fn render_top_bar(app: &mut CamCraftApp, ui: &mut egui::Ui) {
 
         theme::icon_widget(ui, 36.0, StudioIcon::BrandMark, Color32::WHITE);
         ui.add_space(4.0);
+        // The phone is known before it approves this PC, but it is not connected yet.
+        let approved = app.pairing_code.is_none();
         match (&app.device_name, app.connection_mode()) {
-            (Some(name), Some(mode)) => {
+            (Some(name), Some(mode)) if approved => {
                 let reconnecting = app.is_reconnecting();
                 theme::status_dot(
                     ui,
@@ -45,7 +47,7 @@ pub(crate) fn render_top_bar(app: &mut CamCraftApp, ui: &mut egui::Ui) {
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if app.is_busy() && app.device_name.is_some() {
+            if app.is_busy() && app.device_name.is_some() && approved {
                 let label = if app.is_reconnecting() {
                     "Stop trying"
                 } else {
