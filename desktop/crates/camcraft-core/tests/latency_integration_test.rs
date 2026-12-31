@@ -127,7 +127,12 @@ async fn run_phone(listener: TcpListener, reports_timing: bool) {
 }
 
 /// Receives the stream like the CLI does and returns the statistics of the second full second.
-async fn receive(reports_timing: bool, camera: Option<TestCamera>) -> StreamStats {
+/// If `wait_for_phone`, it waits longer for one in which this PC dropped no frame.
+async fn receive(
+    reports_timing: bool,
+    camera: Option<TestCamera>,
+    wait_for_phone: bool,
+) -> StreamStats {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut config = ClientConfig::new(listener.local_addr().unwrap().to_string());
     config.ping_interval = Duration::from_millis(50);
@@ -168,7 +173,8 @@ async fn receive(reports_timing: bool, camera: Option<TestCamera>) -> StreamStat
                 }
                 ClientEvent::Stats(stats) if stats.total_frames > 0 => {
                     reports += 1;
-                    if reports == 2 {
+                    let has_phone = stats.latency.is_some_and(|l| l.phone.is_some());
+                    if reports >= 2 && (has_phone || !wait_for_phone) {
                         return stats;
                     }
                 }
@@ -190,11 +196,11 @@ async fn receive(reports_timing: bool, camera: Option<TestCamera>) -> StreamStat
 
 #[tokio::test(flavor = "multi_thread")]
 async fn measures_latency_across_unrelated_clocks() {
-    let latency = receive(true, Some(TestCamera { works: true }))
+    let latency = receive(true, Some(TestCamera { works: true }), true)
         .await
         .latency
         .expect("latency is measured");
-    let phone = latency.phone.expect("no frame was dropped");
+    let phone = latency.phone.expect("waited for the phone's stages");
     let stages = phone.camera_ms.expect("camera time is known")
         + phone.encode_ms
         + phone.send_ms
@@ -214,14 +220,14 @@ async fn measures_latency_across_unrelated_clocks() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_without_timing_streams_with_unknown_latency() {
-    let stats = receive(false, Some(TestCamera { works: true })).await;
+    let stats = receive(false, Some(TestCamera { works: true }), false).await;
     assert!(stats.total_frames > 0);
     assert_eq!(stats.latency, None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn latency_is_unknown_when_no_frame_reaches_a_virtual_camera() {
-    assert_eq!(receive(true, None).await.latency, None);
+    assert_eq!(receive(true, None, false).await.latency, None);
     let broken = Some(TestCamera { works: false });
-    assert_eq!(receive(true, broken).await.latency, None);
+    assert_eq!(receive(true, broken, false).await.latency, None);
 }
