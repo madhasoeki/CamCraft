@@ -88,8 +88,8 @@ Portable archives (`camcraft-desktop-windows-x86_64.zip`, `camcraft-desktop-fedo
 #### Linux (Zero-Setup Virtual Camera & Plug-and-Play USB)
 End users installing the `.AppImage`, `.rpm`, or `.deb` do **not** need `setup-fedora-dev.sh`, manual `v4l2loopback` setup, or Android USB Debugging:
 
-- **Zero-Setup PipeWire Virtual Camera:** By default (`Auto (PipeWire)`), CamCraft exposes `"CamCraft Virtual Camera"` natively through PipeWire (`libpipewire-0.3` loaded dynamically at runtime). If your system lacks PipeWire or an app requires a `/dev/video*` node, select **Legacy V4L2** in the **Connect** tab (or pass `--vcam-backend v4l2` in CLI) and click **Enable Legacy V4L2 (Polkit)** if `v4l2loopback` is not yet loaded.
-- **Plug-and-Play USB (AOA v1):** Direct USB works out of the box without enabling Developer Options or ADB. Native `.rpm` and `.deb` packages install `70-camcraft-aoa.rules` automatically. If you run the universal `.AppImage` (or a portable tarball) without udev rules installed, click the 1-click **Grant USB Access** button in the **Connect** tab when prompted.
+- **Zero-Setup PipeWire Virtual Camera:** By default, CamCraft exposes `"CamCraft Virtual Camera"` natively through PipeWire (`libpipewire-0.3` loaded dynamically at runtime). If your system lacks PipeWire or an app requires a `/dev/video*` node, choose **V4L2** under **Virtual camera** in **Settings** (or pass `--vcam-backend v4l2` in CLI) and click **Set up** if `v4l2loopback` is not yet loaded.
+- **Plug-and-Play USB (AOA v1):** Direct USB works out of the box without enabling Developer Options or ADB. Native `.rpm` and `.deb` packages install `70-camcraft-aoa.rules` automatically. If you run the universal `.AppImage` (or a portable tarball) without udev rules installed, click **Allow USB access** below **USB cable** once.
 
 ### 3. Build from Source (Developers Only)
 
@@ -127,9 +127,11 @@ cd android
 ### Desktop GUI (`camcraft-gui`)
 1. Open **CamCraft** on your Android phone (for Wi-Fi, tap **Start Server**; for USB, simply plug in the cable).
 2. Launch `camcraft-gui` on Linux (or `./CamCraft-*.AppImage`):
-   - **USB (Plug & Play):** Plug in your phone via USB, tap **Allow** on the Android USB accessory prompt, and click **Connect via USB (Plug & Play)**. (If you prefer ADB forwarding, switch to **Legacy ADB** in the **Connect** tab.)
-   - **Wi-Fi:** Pick your phone from **Wi-Fi Discovered Devices (mDNS)** or enter `<phone-ip>:9876`. The first time, compare the 4-digit code on both screens and tap **Allow** on the phone; later connections are automatic.
+   - **USB (Plug & Play):** Plug in your phone via USB, click **Connect** next to **USB cable**, and tap **Allow** on the phone. (If you prefer ADB forwarding, change **USB mode** in **Settings**.)
+   - **Wi-Fi:** Click **Connect** next to your phone, or choose **Enter address** and type `<phone-ip>:9876`. The first time, compare the 4-digit code on both screens and tap **Allow** on the phone; later connections are automatic.
 3. Select **CamCraft Virtual Camera** and **CamCraft Virtual Mic** inside OBS Studio, Discord / Vesktop, Chromium, or Firefox.
+
+The camera and audio settings are next to the video, and changes apply at once. Changing the lens, resolution, frame rate or bitrate interrupts the video for a moment.
 
 **Keyboard shortcuts (GUI):** `[M]` Mute Mic · `[P]` Pause/Resume Preview (lowest CPU latency) · `[H]` Horizontal Mirror · `[R]` Rotate +90° CW.
 
@@ -243,3 +245,5 @@ CamCraft is dual-licensed under either of:
 - **Apache License, Version 2.0** ([LICENSE-APACHE](LICENSE-APACHE))
 
 at your option.
+
+The desktop app includes the [Inter](https://rsms.me/inter/) font, licensed under the [SIL Open Font License 1.1](desktop/crates/camcraft-gui/assets/fonts/OFL-Inter.txt).

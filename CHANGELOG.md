@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Latency display.** The desktop header now shows the total latency from the phone's camera to the virtual camera. Hover over it to see where the time goes: camera, encoding, sending, network, decoding, and virtual camera. The color shows whether the latency added after the camera meets the target (35 ms over USB, 60 ms over Wi-Fi). The CLI prints the same numbers every second. Needs a working virtual camera and this version on both the PC and the phone; otherwise the header keeps showing the round-trip time.
 
 ### Fixed
+- **Desktop:** The Disconnect button and the settings below it no longer disappear below the window edge.
 - **Direct USB (Linux):** The PC now waits 30 seconds instead of 5 for the phone's first answer, so there is time to confirm Android's USB dialog. If the phone stays silent, the message says what to do.
 - **Android:** Impossible `ConfigureStream` values (such as a zero width) are now rejected. Previously they stopped the video and were reused for every later connection until the settings were changed.
 
@@ -25,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated `zbus` and `zvariant`, used by the Linux GUI's accessibility support, to fix RUSTSEC-2026-0724, RUSTSEC-2026-0740 and RUSTSEC-2026-0741.
 
 ### Changed
+- **New desktop interface.** The app now starts with one screen for connecting: the USB cable and every phone found on the Wi-Fi each have their own Connect button. While connected, the video fills the window, with quick actions below it and the camera and audio settings next to it. The live numbers moved to a status bar, and everything that is rarely needed moved to Settings.
+- **Desktop: video settings apply at once.** Lens, resolution, frame rate and bitrate no longer need the Apply button. Changing them interrupts the video for a moment.
+- **Desktop: clearer messages** when a phone cannot be found, reached or opened.
 - **New logo.** CamCraft now has a tarsier, a small animal with huge eyes, drawn with camera lenses for pupils. The app icons on Android, Linux and Windows, the notification icon and the README banner all use it.
 - **Android: lower latency on supported Qualcomm phones.** The app now asks the H.264 encoder to use its low-latency mode. Where the encoder supports it, this can save up to one frame (about 16 ms at 60 FPS).
 - **Android releases now require a permanent signing key.** The Release workflow stops before tagging when the signing secrets are missing or invalid, and rejects a debug-signed APK. Releases up to `v0.2.1` were each signed with a different temporary debug key, so Android refuses to update between them. **Uninstall the app once before installing this release;** later updates install normally.

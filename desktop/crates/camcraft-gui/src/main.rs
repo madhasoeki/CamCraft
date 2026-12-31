@@ -1,4 +1,4 @@
-//! Native desktop GUI for CamCraft (ArtCraft Studio v2 Theme).
+//! Native desktop GUI for CamCraft.
 #![cfg_attr(
     all(target_os = "windows", not(debug_assertions)),
     windows_subsystem = "windows"
@@ -15,22 +15,22 @@ use camcraft_core::client::StreamStats;
 use camcraft_core::discovery::{DiscoveredDevice, DiscoveryEvent};
 use camcraft_core::vcam::VcamBackendMode;
 use camcraft_core::vmic::{AudioLevelMetrics, AudioOutputDeviceInfo, DEFAULT_SOURCE_DESCRIPTION};
-use camcraft_protocol::{ActiveCameraState, CameraInfo, ControlCmd, ControlHello, DEFAULT_PORT};
+use camcraft_protocol::{
+    ActiveCameraState, CameraInfo, ControlAck, ControlCmd, ControlHello, DEFAULT_PORT,
+};
 use eframe::egui;
 use session::{
     ConnectionMode, GuiCommand, GuiSession, GuiUpdate, PerformanceProfile, UpdateUiState,
     UsbTransportMode,
 };
-use theme::COLOR_BG_CANVAS;
 use tracing::info;
 
 pub(crate) const DEBOUNCE_DURATION: Duration = Duration::from_millis(50);
 
-pub(crate) const STANDARD_RESOLUTIONS: &[(u32, u32, &str)] = &[
-    (1280, 720, "1280x720 (720p)"),
-    (1920, 1080, "1920x1080 (1080p)"),
-    (3840, 2160, "3840x2160 (4K UHD)"),
-];
+/// How long a video setting must stay the same before it is sent. Each change restarts the camera.
+const STREAM_SETTLE_DURATION: Duration = Duration::from_millis(300);
+
+pub(crate) const STANDARD_RESOLUTIONS: &[(u32, u32)] = &[(1280, 720), (1920, 1080), (3840, 2160)];
 
 fn app_window_icon() -> std::sync::Arc<egui::IconData> {
     std::sync::Arc::new(egui::IconData {
@@ -55,7 +55,7 @@ fn main() -> Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("CamCraft — ArtCraft Studio")
+            .with_title("CamCraft")
             .with_app_id("org.artcraft.camcraft")
             .with_icon(app_window_icon())
             .with_inner_size([1240.0, 760.0])
@@ -72,8 +72,13 @@ fn main() -> Result<()> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppView {
+    Main,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum InspectorTab {
-    Connect,
     Camera,
     Audio,
 }
@@ -95,8 +100,71 @@ pub(crate) struct StreamPresetSnapshot {
     bitrate_mbps: u32,
 }
 
+impl StreamPresetSnapshot {
+    fn from_state(state: &ActiveCameraState) -> Self {
+        Self {
+            camera_id: state.camera_id.clone(),
+            width: state.width,
+            height: state.height,
+            fps: state.fps,
+            bitrate_mbps: (state.bitrate_kbps / 1000).clamp(4, 40),
+        }
+    }
+}
+
+/// Video settings that the user picked and the phone does not use yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StreamEdit {
+    preset: StreamPresetSnapshot,
+    changed_at: Instant,
+    sent: bool,
+}
+
+/// What to do with a [`StreamEdit`] in this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamEditStep {
+    /// There is nothing to send, or the phone has not answered yet.
+    Nothing,
+    /// Look again after this time.
+    Wait(Duration),
+    Send,
+}
+
+/// Tracks the video settings on screen (`current`) against the ones in use (`applied`), and
+/// decides when to send them. A slider that is still held down is never sent.
+fn step_stream_edit(
+    edit: &mut Option<StreamEdit>,
+    applied: Option<&StreamPresetSnapshot>,
+    current: StreamPresetSnapshot,
+    pointer_down: bool,
+    now: Instant,
+) -> StreamEditStep {
+    if applied.is_none_or(|applied| *applied == current) {
+        *edit = None;
+        return StreamEditStep::Nothing;
+    }
+    let edit = match edit {
+        Some(edit) if edit.preset == current => edit,
+        _ => edit.insert(StreamEdit {
+            preset: current,
+            changed_at: now,
+            sent: false,
+        }),
+    };
+    if edit.sent || pointer_down {
+        return StreamEditStep::Nothing;
+    }
+    let settled = now.saturating_duration_since(edit.changed_at);
+    if settled < STREAM_SETTLE_DURATION {
+        return StreamEditStep::Wait(STREAM_SETTLE_DURATION - settled);
+    }
+    edit.sent = true;
+    StreamEditStep::Send
+}
+
 pub(crate) struct CamCraftApp {
     pub(crate) session: GuiSession,
+    pub(crate) view: AppView,
     pub(crate) active_tab: InspectorTab,
     pub(crate) perf_profile: PerformanceProfile,
     pub(crate) show_grid: bool,
@@ -105,7 +173,10 @@ pub(crate) struct CamCraftApp {
     pub(crate) status_message: Option<String>,
     /// Code to compare with the phone while it waits for approval.
     pub(crate) pairing_code: Option<String>,
+    /// Name of the connected phone. `None` until the phone introduces itself.
     pub(crate) device_name: Option<String>,
+    /// Name or address of the phone that the user chose on the connect screen.
+    pub(crate) connect_target: Option<String>,
     pub(crate) cameras: Vec<CameraInfo>,
 
     // Connection settings
@@ -137,8 +208,11 @@ pub(crate) struct CamCraftApp {
     pub(crate) vcam_device: String,
     pub(crate) vcam_active: bool,
     pub(crate) vcam_standby: bool,
+    pub(crate) vcam_error: Option<String>,
     pub(crate) auto_reconnect: bool,
     pub(crate) wifi_endpoint: String,
+    pub(crate) show_address_entry: bool,
+    pub(crate) focus_address_entry: bool,
     pub(crate) discovered_devices: Vec<DiscoveredDevice>,
 
     // Stream & camera controls (synchronized with ActiveCameraState)
@@ -148,6 +222,7 @@ pub(crate) struct CamCraftApp {
     pub(crate) selected_fps: u32,
     pub(crate) bitrate_mbps: u32,
     pub(crate) applied_stream: Option<StreamPresetSnapshot>,
+    stream_edit: Option<StreamEdit>,
 
     pub(crate) zoom_ratio: f32,
     pub(crate) exposure_ev: f32,
@@ -193,18 +268,20 @@ pub(crate) struct CamCraftApp {
 
 impl CamCraftApp {
     fn new(ctx: &egui::Context) -> Self {
-        theme::apply_artcraft_theme(ctx);
+        theme::apply_theme(ctx);
         let session = GuiSession::start(ctx.clone());
 
         Self {
             session,
-            active_tab: InspectorTab::Connect,
+            view: AppView::Main,
+            active_tab: InspectorTab::Camera,
             perf_profile: PerformanceProfile::default(),
             show_grid: false,
             status: ConnectionStatus::Disconnected,
             status_message: None,
             pairing_code: None,
             device_name: None,
+            connect_target: None,
             cameras: Vec::new(),
             usb_transport: UsbTransportMode::default(),
             udev_rules_installed: true,
@@ -228,8 +305,11 @@ impl CamCraftApp {
             },
             vcam_active: false,
             vcam_standby: false,
+            vcam_error: None,
             auto_reconnect: true,
             wifi_endpoint: String::new(),
+            show_address_entry: false,
+            focus_address_entry: false,
             discovered_devices: Vec::new(),
             selected_camera_id: "0".to_owned(),
             selected_width: 1920,
@@ -237,6 +317,7 @@ impl CamCraftApp {
             selected_fps: 60,
             bitrate_mbps: 12,
             applied_stream: None,
+            stream_edit: None,
             zoom_ratio: 1.0,
             exposure_ev: 0.0,
             autofocus: true,
@@ -274,10 +355,10 @@ impl CamCraftApp {
     fn process_updates(&mut self, ctx: &egui::Context) {
         for update in self.session.drain_updates() {
             match update {
-                GuiUpdate::Connecting { mode, endpoint } => {
+                GuiUpdate::Connecting(mode) => {
                     self.status = ConnectionStatus::Connecting(mode);
                     self.vcam_standby = false;
-                    self.status_message = Some(format!("Connecting to {endpoint}..."));
+                    self.status_message = None;
                 }
                 GuiUpdate::Connected(mode) => {
                     self.status = ConnectionStatus::Connected(mode);
@@ -290,14 +371,11 @@ impl CamCraftApp {
                 }
                 GuiUpdate::PairingCode { mode, code } => {
                     self.status = ConnectionStatus::Connecting(mode);
-                    self.status_message = Some(format!(
-                        "Approve this PC on your phone if it shows code {code}"
-                    ));
+                    self.status_message = None;
                     self.pairing_code = Some(code);
                 }
                 GuiUpdate::Reconnecting {
                     mode,
-                    endpoint,
                     attempt,
                     reason,
                 } => {
@@ -308,34 +386,13 @@ impl CamCraftApp {
                     self.audio_level = AudioLevelMetrics::silence(self.audio_muted);
                     self.smoothed_level_norm = 0.0;
                     self.peak_hold_norm = 0.0;
-                    self.status_message = Some(format!(
-                        "Connection lost ({reason}). Reconnecting to {endpoint} (attempt #{attempt})..."
-                    ));
+                    self.stream_edit = None;
+                    self.status_message = Some(reason);
                 }
                 GuiUpdate::Hello(hello) => {
                     self.apply_hello(hello);
                 }
-                GuiUpdate::ControlAck(ack) => {
-                    if let Some(state) = ack.active_state {
-                        if ack.ok && !self.params_dirty {
-                            self.sync_from_active_state(&state);
-                            self.applied_stream = Some(self.current_stream_preset());
-                        } else if !ack.ok {
-                            self.audio_enabled = state.audio_enabled;
-                            self.audio_muted = state.audio_muted;
-                            self.audio_channels = state.audio_channels;
-                            self.audio_codec = state.audio_codec;
-                            self.audio_bitrate_kbps = state.audio_bitrate_kbps;
-                        }
-                    } else if ack.ok {
-                        self.applied_stream = Some(self.current_stream_preset());
-                    }
-                    if ack.ok {
-                        self.status_message = None;
-                    } else if let Some(err) = ack.error {
-                        self.status_message = Some(format!("Control error: {err}"));
-                    }
-                }
+                GuiUpdate::ControlAck(ack) => self.apply_ack(ack),
                 GuiUpdate::Stats(stats) => {
                     self.stats = stats;
                 }
@@ -371,8 +428,10 @@ impl CamCraftApp {
                     if let Some(unavail) = pipewire_unavailable {
                         self.pipewire_unavailable = unavail;
                     }
-                    if let Some(err) = error {
-                        self.status_message = Some(format!("Virtual camera inactive: {err}"));
+                    if active {
+                        self.vcam_error = None;
+                    } else if let Some(err) = error {
+                        self.vcam_error = Some(format!("The virtual camera does not work: {err}"));
                     }
                 }
                 GuiUpdate::VmicStatus {
@@ -438,9 +497,9 @@ impl CamCraftApp {
                     }
                     self.udev_install_feedback = Some((ok, message));
                 }
-                GuiUpdate::UsbPermissionDenied(msg) => {
+                GuiUpdate::UsbPermissionDenied => {
                     self.usb_permission_denied = true;
-                    self.udev_install_feedback = Some((false, msg));
+                    self.udev_install_feedback = None;
                 }
                 GuiUpdate::UpdateState(next) => {
                     if matches!(
@@ -457,7 +516,9 @@ impl CamCraftApp {
                     self.update_state = next;
                 }
                 GuiUpdate::Disconnected(reason) => {
-                    self.reset_disconnected_state(Some(reason));
+                    self.reset_disconnected_state(
+                        (reason != session::USER_DISCONNECT_REASON).then_some(reason),
+                    );
                 }
                 GuiUpdate::Error(err) => {
                     if matches!(
@@ -535,11 +596,15 @@ impl CamCraftApp {
         self.pairing_code = None;
         self.vcam_active = false;
         self.vcam_standby = false;
+        self.vcam_error = None;
         self.vcam_active_backend = None;
         self.vcam_active_label = None;
+        self.preview_texture = None;
+        self.device_name = None;
         self.vmic_active = false;
         self.vmic_error = None;
         self.applied_stream = None;
+        self.stream_edit = None;
         self.audio_level = AudioLevelMetrics::silence(false);
         self.smoothed_level_norm = 0.0;
         self.peak_hold_norm = 0.0;
@@ -551,16 +616,50 @@ impl CamCraftApp {
     fn apply_hello(&mut self, hello: ControlHello) {
         self.device_name = Some(hello.device_name);
         self.cameras = hello.cameras;
-        self.sync_from_active_state(&hello.active_state);
-        self.applied_stream = Some(self.current_stream_preset());
+        self.show_address_entry = false;
+        let preset = StreamPresetSnapshot::from_state(&hello.active_state);
+        self.show_stream_preset(preset.clone());
+        self.applied_stream = Some(preset);
+        self.stream_edit = None;
+        self.sync_image_settings(&hello.active_state);
+        self.sync_audio_settings(&hello.active_state);
     }
 
-    fn sync_from_active_state(&mut self, state: &ActiveCameraState) {
-        self.selected_camera_id = state.camera_id.clone();
-        self.selected_width = state.width;
-        self.selected_height = state.height;
-        self.selected_fps = state.fps;
-        self.bitrate_mbps = (state.bitrate_kbps / 1000).clamp(4, 40);
+    fn apply_ack(&mut self, ack: ControlAck) {
+        let refused_edit = !ack.ok && self.stream_edit.as_ref().is_some_and(|edit| edit.sent);
+        // Keep what the user changed after the last command was sent.
+        let unsent_edit = self.stream_edit.as_ref().is_some_and(|edit| !edit.sent);
+
+        if let Some(state) = &ack.active_state {
+            self.applied_stream = Some(StreamPresetSnapshot::from_state(state));
+            self.sync_audio_settings(state);
+            if ack.ok && !self.params_dirty {
+                self.sync_image_settings(state);
+            }
+        }
+        if (refused_edit || (ack.ok && ack.active_state.is_some() && !unsent_edit))
+            && let Some(applied) = self.applied_stream.clone()
+        {
+            self.show_stream_preset(applied);
+            self.stream_edit = None;
+        }
+
+        if ack.ok {
+            self.status_message = None;
+        } else if let Some(err) = ack.error {
+            self.status_message = Some(format!("The phone could not do that: {err}"));
+        }
+    }
+
+    fn show_stream_preset(&mut self, preset: StreamPresetSnapshot) {
+        self.selected_camera_id = preset.camera_id;
+        self.selected_width = preset.width;
+        self.selected_height = preset.height;
+        self.selected_fps = preset.fps;
+        self.bitrate_mbps = preset.bitrate_mbps;
+    }
+
+    fn sync_image_settings(&mut self, state: &ActiveCameraState) {
         self.zoom_ratio = state.zoom_ratio;
         self.exposure_ev = state.exposure_ev;
         self.autofocus = state.autofocus;
@@ -568,6 +667,9 @@ impl CamCraftApp {
         self.torch_on = state.torch_on;
         self.mirror_horizontal = state.mirror_horizontal;
         self.rotation_deg = state.rotation_deg;
+    }
+
+    fn sync_audio_settings(&mut self, state: &ActiveCameraState) {
         self.audio_enabled = state.audio_enabled;
         self.audio_muted = state.audio_muted;
         self.audio_channels = state.audio_channels;
@@ -585,19 +687,79 @@ impl CamCraftApp {
         }
     }
 
-    pub(crate) fn has_pending_stream_changes(&self) -> bool {
-        self.is_connected()
-            && self
-                .applied_stream
-                .as_ref()
-                .is_some_and(|applied| applied != &self.current_stream_preset())
-    }
-
     pub(crate) fn active_camera_info(&self) -> Option<&CameraInfo> {
         self.cameras
             .iter()
             .find(|c| c.id == self.selected_camera_id)
             .or_else(|| self.cameras.first())
+    }
+
+    pub(crate) fn camera_has_flash(&self) -> bool {
+        self.active_camera_info().is_none_or(|cam| cam.has_flash)
+    }
+
+    /// Highest frame rate of the selected lens at the selected resolution, if the phone reports it.
+    pub(crate) fn selected_max_fps(&self) -> Option<u32> {
+        self.active_camera_info()?
+            .resolutions
+            .iter()
+            .filter(|r| r.width == self.selected_width && r.height == self.selected_height)
+            .map(|r| r.max_fps)
+            .max()
+    }
+
+    /// Changes the resolution and frame rate to ones that the selected lens has.
+    pub(crate) fn fit_stream_to_camera(&mut self) {
+        if self.selected_max_fps().is_none()
+            && let Some(cam) = self.active_camera_info()
+            && let Some(size) = cam
+                .resolutions
+                .iter()
+                .find(|r| r.width == 1920 && r.height == 1080)
+                .or_else(|| cam.resolutions.last())
+                .copied()
+        {
+            self.selected_width = size.width;
+            self.selected_height = size.height;
+        }
+        let rates = panels::frame_rates(self.selected_max_fps());
+        if !rates.contains(&self.selected_fps) {
+            self.selected_fps = rates[0];
+        }
+    }
+
+    /// Size of the incoming video, or the selected size until the first frame arrives.
+    pub(crate) fn stream_size(&self) -> (u32, u32) {
+        if self.frame_width > 0 && self.frame_height > 0 {
+            (self.frame_width, self.frame_height)
+        } else {
+            (self.selected_width, self.selected_height)
+        }
+    }
+
+    /// Name of the phone for texts such as "Connecting to ...".
+    pub(crate) fn phone_name(&self) -> &str {
+        self.device_name
+            .as_deref()
+            .or(self.connect_target.as_deref())
+            .unwrap_or("your phone")
+    }
+
+    /// Says why the connection was lost and how often the app has tried to restore it.
+    pub(crate) fn reconnect_hint(&self, attempt: u32) -> String {
+        let reason = self.status_message.as_deref().unwrap_or_default();
+        format!("{reason}\nAttempt {attempt}")
+            .trim_start()
+            .to_owned()
+    }
+
+    pub(crate) const fn connection_mode(&self) -> Option<ConnectionMode> {
+        match self.status {
+            ConnectionStatus::Disconnected => None,
+            ConnectionStatus::Connecting(mode)
+            | ConnectionStatus::Connected(mode)
+            | ConnectionStatus::Reconnecting { mode, .. } => Some(mode),
+        }
     }
 
     pub(crate) fn mark_params_dirty(&mut self) {
@@ -629,7 +791,37 @@ impl CamCraftApp {
         }
     }
 
-    pub(crate) fn connect_usb(&self) {
+    /// Sends changed video settings once the user stops changing them.
+    fn flush_stream_settings(&mut self, ctx: &egui::Context) {
+        if !self.is_connected() {
+            return;
+        }
+        let current = self.current_stream_preset();
+        let pointer_down = ctx.input(|i| i.pointer.any_down());
+        match step_stream_edit(
+            &mut self.stream_edit,
+            self.applied_stream.as_ref(),
+            current,
+            pointer_down,
+            Instant::now(),
+        ) {
+            StreamEditStep::Nothing => {}
+            StreamEditStep::Wait(time) => ctx.request_repaint_after(time),
+            StreamEditStep::Send => {
+                self.session
+                    .send(GuiCommand::SendControlCmd(ControlCmd::ConfigureStream {
+                        camera_id: self.selected_camera_id.clone(),
+                        width: self.selected_width,
+                        height: self.selected_height,
+                        fps: self.selected_fps,
+                        bitrate_kbps: self.bitrate_mbps * 1000,
+                    }));
+            }
+        }
+    }
+
+    pub(crate) fn connect_usb(&mut self) {
+        self.connect_target = None;
         self.session.send(GuiCommand::ConnectUsb {
             transport: self.usb_transport,
             port: DEFAULT_PORT,
@@ -642,6 +834,12 @@ impl CamCraftApp {
     }
 
     pub(crate) fn connect_wifi(&mut self, endpoint: String) {
+        self.connect_target = Some(
+            self.discovered_devices
+                .iter()
+                .find(|device| device.endpoint() == endpoint)
+                .map_or_else(|| endpoint.clone(), |device| device.device_name.clone()),
+        );
         self.wifi_endpoint = endpoint.clone();
         self.session.send(GuiCommand::ConnectWifi {
             endpoint,
@@ -832,9 +1030,9 @@ fn restart_target_for_state(state: &UpdateUiState) -> Option<&std::path::Path> {
 
 pub(crate) fn format_focus_distance_label(diopters: f32) -> String {
     if !diopters.is_finite() || diopters < 0.05 {
-        "∞ (Infinity)".to_owned()
+        "Focused far away".to_owned()
     } else {
-        format!("{:.2} m ({:.1} D)", 1.0 / diopters, diopters)
+        format!("Focused at {:.2} m", 1.0 / diopters)
     }
 }
 
@@ -847,9 +1045,11 @@ impl eframe::App for CamCraftApp {
         self.process_updates(&ctx);
         self.handle_shortcuts(&ctx);
         self.flush_debounced_params(&ctx);
+        self.flush_stream_settings(&ctx);
 
         let audio_meter_visible = self.is_connected()
             && !minimized
+            && self.view == AppView::Main
             && self.active_tab == InspectorTab::Audio
             && self.audio_enabled
             && !self.audio_muted;
@@ -862,52 +1062,45 @@ impl eframe::App for CamCraftApp {
             ctx.request_repaint_after(Duration::from_millis(66));
         }
 
-        egui::Panel::top("studio_header")
-            .frame(
-                egui::Frame::new()
-                    .fill(COLOR_BG_CANVAS)
-                    .inner_margin(egui::Margin::symmetric(12, 8)),
-            )
-            .show(ui, |ui| {
-                panels::render_telemetry_bar(self, ui);
-                panels::render_update_banner(self, ui);
-            });
+        self.render(ui);
+    }
+}
 
-        let total_w = ui.available_width();
-        let default_inspector_w = (total_w * 0.30).clamp(320.0, 460.0);
-        egui::Panel::right("inspector_panel")
-            .resizable(true)
-            .default_size(default_inspector_w)
-            .min_size(310.0)
-            .max_size(480.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(COLOR_BG_CANVAS)
-                    .inner_margin(egui::Margin {
-                        left: 6,
-                        right: 12,
-                        top: 2,
-                        bottom: 12,
-                    }),
-            )
-            .show(ui, |ui| {
-                panels::render_inspector_tabs(self, ui);
-            });
+impl CamCraftApp {
+    fn render(&mut self, ui: &mut egui::Ui) {
+        let bar = |margin| {
+            egui::Frame::new()
+                .fill(theme::COLOR_PANEL)
+                .inner_margin(egui::Margin::symmetric(margin, 0))
+        };
+        egui::Panel::top("top_bar")
+            .exact_size(48.0)
+            .frame(bar(12))
+            .show(ui, |ui| panels::render_top_bar(self, ui));
+        egui::Panel::bottom("status_bar")
+            .exact_size(32.0)
+            .frame(bar(16))
+            .show(ui, |ui| panels::render_status_bar(self, ui));
+        panels::render_update_strip(self, ui);
+        panels::render_problem_strip(self, ui);
 
+        // The phone is only ready after it has introduced itself.
+        let live = self.view == AppView::Main && self.is_busy() && self.device_name.is_some();
+        if live {
+            egui::Panel::right("inspector")
+                .resizable(true)
+                .default_size(300.0)
+                .size_range(280.0..=420.0)
+                .frame(egui::Frame::new().fill(theme::COLOR_PANEL))
+                .show(ui, |ui| panels::render_inspector(self, ui));
+        }
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::central_panel(ui.style())
-                    .fill(COLOR_BG_CANVAS)
-                    .inner_margin(egui::Margin {
-                        left: 12,
-                        right: 6,
-                        top: 2,
-                        bottom: 12,
-                    }),
-            )
-            .show(ui, |ui| {
-                let preview_size = ui.available_size();
-                panels::render_preview_canvas(self, ui, preview_size);
+            .frame(egui::Frame::new().fill(theme::COLOR_STAGE))
+            .show(ui, |ui| match self.view {
+                AppView::Settings => panels::render_settings_screen(self, ui),
+                AppView::Main if live => panels::render_stage(self, ui),
+                AppView::Main if self.is_busy() => panels::render_waiting_screen(self, ui),
+                AppView::Main => panels::render_connect_screen(self, ui),
             });
     }
 }
@@ -1069,8 +1262,7 @@ mod tests {
     fn resolution_options_for_camera_uses_capabilities_and_falls_back() {
         let fallback = panels::resolution_options_for_camera(None);
         assert_eq!(fallback.len(), STANDARD_RESOLUTIONS.len());
-        assert_eq!(fallback[1].0, 1920);
-        assert_eq!(fallback[1].1, 1080);
+        assert_eq!(fallback[1], ((1920, 1080), "1080p".to_owned()));
 
         let cam = CameraInfo {
             id: "1".to_owned(),
@@ -1099,10 +1291,69 @@ mod tests {
             min_focus_distance: 0.0,
         };
         let options = panels::resolution_options_for_camera(Some(&cam));
-        assert_eq!(options.len(), 2);
-        assert_eq!(options[0].0, 1280);
-        assert_eq!(options[1].0, 1920);
-        assert!(options[1].2.contains("1080p • max 60fps"));
+        assert_eq!(
+            options,
+            [
+                ((1280, 720), "720p".to_owned()),
+                ((1920, 1080), "1080p".to_owned())
+            ]
+        );
+        assert_eq!(
+            panels::resolution_label(3840, 2160, Some(30)),
+            "4K (max 30 fps)"
+        );
+        assert_eq!(panels::frame_rates(Some(30)), [30]);
+        assert_eq!(panels::frame_rates(None), [30, 60]);
+    }
+
+    fn preset(bitrate_mbps: u32) -> StreamPresetSnapshot {
+        StreamPresetSnapshot {
+            camera_id: "0".to_owned(),
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate_mbps,
+        }
+    }
+
+    #[test]
+    fn stream_edit_is_sent_once_after_it_settles() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let applied = preset(12);
+        let mut edit = None;
+        let mut step = |mbps, pointer_down, ms| {
+            step_stream_edit(
+                &mut edit,
+                Some(&applied),
+                preset(mbps),
+                pointer_down,
+                at(ms),
+            )
+        };
+
+        assert_eq!(step(12, false, 0), StreamEditStep::Nothing);
+        // Held slider: never sent, however long it takes.
+        assert_eq!(step(20, true, 0), StreamEditStep::Nothing);
+        assert_eq!(step(20, true, 900), StreamEditStep::Nothing);
+        // A new value starts the wait again.
+        assert_eq!(
+            step(24, false, 1_000),
+            StreamEditStep::Wait(STREAM_SETTLE_DURATION)
+        );
+        assert_eq!(step(24, false, 1_300), StreamEditStep::Send);
+        assert_eq!(step(24, false, 2_000), StreamEditStep::Nothing);
+        // Back to the value in use: nothing is left to send.
+        assert_eq!(step(12, false, 2_100), StreamEditStep::Nothing);
+        assert!(edit.is_none());
+    }
+
+    #[test]
+    fn stream_edit_is_not_sent_before_the_phone_reports_its_settings() {
+        let mut edit = None;
+        let step = step_stream_edit(&mut edit, None, preset(20), false, Instant::now());
+        assert_eq!(step, StreamEditStep::Nothing);
+        assert!(edit.is_none());
     }
 
     #[test]
@@ -1274,10 +1525,10 @@ mod tests {
     }
 
     #[test]
-    fn format_focus_distance_label_renders_infinity_and_meters() {
-        assert_eq!(format_focus_distance_label(0.0), "∞ (Infinity)");
-        assert_eq!(format_focus_distance_label(0.02), "∞ (Infinity)");
-        assert_eq!(format_focus_distance_label(2.0), "0.50 m (2.0 D)");
-        assert_eq!(format_focus_distance_label(10.0), "0.10 m (10.0 D)");
+    fn format_focus_distance_label_renders_far_and_meters() {
+        assert_eq!(format_focus_distance_label(0.0), "Focused far away");
+        assert_eq!(format_focus_distance_label(0.02), "Focused far away");
+        assert_eq!(format_focus_distance_label(2.0), "Focused at 0.50 m");
+        assert_eq!(format_focus_distance_label(10.0), "Focused at 0.10 m");
     }
 }
