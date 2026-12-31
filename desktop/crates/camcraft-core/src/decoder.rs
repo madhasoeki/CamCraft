@@ -28,6 +28,8 @@ use ffmpeg_next::util::frame::video::Video as VideoFrame;
 use thiserror::Error;
 use tracing::{debug, info, trace, warn};
 
+use crate::client::current_time_us;
+use crate::latency::LatencyTracker;
 use crate::vcam::{StandbyKind, VirtualCameraSink, fill_standby_frame};
 
 /// Maximum number of unrendered frames queued before dropping non-keyframes (default unit capacity).
@@ -250,6 +252,8 @@ pub struct LowLatencyWorkerOptions {
     pub on_keyframe_request: Option<Arc<dyn Fn(KeyframeRequestReason) + Send + Sync>>,
     /// FFmpeg H.264 decoder tuning options.
     pub decoder_options: DecoderOptions,
+    /// Latency samples shared with [`crate::client::ClientConfig::latency`].
+    pub latency: Option<LatencyTracker>,
 }
 
 impl std::fmt::Debug for LowLatencyWorkerOptions {
@@ -279,6 +283,8 @@ pub enum DecoderCommand {
         pts_us: u64,
         is_keyframe: bool,
         flags: FrameFlags,
+        /// Arrival time in PC time.
+        received_us: u64,
         data: Bytes,
     },
     /// Flush decoder buffers.
@@ -798,7 +804,7 @@ impl H264Decoder {
         on_preview: FPreview,
     ) -> Result<(), DecoderError>
     where
-        FYuv: FnMut(u32, u32, &[u8], f32),
+        FYuv: FnMut(u32, u32, &[u8], u64),
         FPreview: FnMut(PreviewFrame),
     {
         self.decode_yuv_transformed_and_optional_preview(
@@ -829,7 +835,7 @@ impl H264Decoder {
         mut on_preview: FPreview,
     ) -> Result<(), DecoderError>
     where
-        FYuv: FnMut(u32, u32, &[u8], f32),
+        FYuv: FnMut(u32, u32, &[u8], u64),
         FBuf: FnMut() -> Vec<u8>,
         FPreview: FnMut(PreviewFrame),
     {
@@ -854,7 +860,13 @@ impl H264Decoder {
                     let (out_w, out_h, yuv_slice) = self
                         .converter
                         .extract_yuv420p_transformed(src_frame, transform)?;
-                    on_yuv(out_w, out_h, yuv_slice, decode_time_ms);
+                    // The decoder may return an earlier frame than the one just submitted.
+                    let frame_pts_us = self
+                        .raw_frame
+                        .pts()
+                        .and_then(|p| u64::try_from(p).ok())
+                        .unwrap_or(pts_us);
+                    on_yuv(out_w, out_h, yuv_slice, frame_pts_us);
 
                     if let Some(max_width) = preview_max_width() {
                         let source_width = src_frame.width();
@@ -1155,7 +1167,7 @@ impl H264Decoder {
         on_preview: FPreview,
     ) -> Result<(), DecoderError>
     where
-        FYuv: FnMut(u32, u32, &[u8], f32),
+        FYuv: FnMut(u32, u32, &[u8], u64),
         FPreview: FnMut(PreviewFrame),
     {
         self.decode_yuv_transformed_and_optional_preview(
@@ -1186,7 +1198,7 @@ impl H264Decoder {
         mut on_preview: FPreview,
     ) -> Result<(), DecoderError>
     where
-        FYuv: FnMut(u32, u32, &[u8], f32),
+        FYuv: FnMut(u32, u32, &[u8], u64),
         FBuf: FnMut() -> Vec<u8>,
         FPreview: FnMut(PreviewFrame),
     {
@@ -1267,7 +1279,7 @@ impl H264Decoder {
                     None
                 };
 
-                on_yuv(out_w, out_h, self.yuv_scratch.as_slice(), decode_time_ms);
+                on_yuv(out_w, out_h, self.yuv_scratch.as_slice(), pts_us);
                 if let Some(frame) = preview {
                     on_preview(frame);
                 }
@@ -1573,6 +1585,7 @@ impl DecoderSender {
             pts_us,
             is_keyframe,
             flags,
+            received_us: current_time_us(),
             data,
         };
 
@@ -1746,6 +1759,7 @@ pub fn spawn_decoder_worker_low_latency(
             on_preview_pushed: None,
             on_keyframe_request,
             decoder_options: DecoderOptions::default(),
+            latency: None,
         },
         running,
     )
@@ -1849,6 +1863,7 @@ fn spawn_decoder_worker_inner(
                         pts_us,
                         is_keyframe,
                         flags,
+                        received_us,
                         data,
                     } => {
                         let now = Instant::now();
@@ -1905,12 +1920,18 @@ fn spawn_decoder_worker_inner(
                                 let on_preview_pushed = opts.on_preview_pushed.as_ref();
                                 let spare_cell = std::cell::Cell::new(local_spare_buf.take());
 
+                                let latency = opts.latency.as_ref();
+                                if let Some(latency) = latency {
+                                    latency.on_decode_start(pts_us, received_us);
+                                }
+
                                 let res = decoder.decode_yuv_transformed_and_optional_preview(
                                     pts_us,
                                     is_keyframe,
                                     transform,
                                     &data,
-                                    |width, height, yuv420p, _decode_time_ms| {
+                                    |width, height, yuv420p, frame_pts_us| {
+                                        let decoded_us = current_time_us();
                                         decoded_count += 1;
                                         last_dims = (width, height);
                                         in_standby = false;
@@ -1921,6 +1942,13 @@ fn spawn_decoder_worker_inner(
                                             warn!(
                                                 error = %e,
                                                 "Failed to write frame to virtual camera sink"
+                                            );
+                                        }
+                                        if let Some(latency) = latency {
+                                            latency.on_frame_written(
+                                                frame_pts_us,
+                                                decoded_us,
+                                                current_time_us(),
                                             );
                                         }
                                     },

@@ -138,6 +138,12 @@ data class CcftPacket(
             fromParts(PacketType.HEARTBEAT_PONG, CcftFlags.NONE, ptsUs, EMPTY_PAYLOAD)
 
         /**
+         * Creates a heartbeat pong that also reports the video timing of this phone.
+         */
+        fun heartbeatPong(ptsUs: Long, timing: PongTiming): CcftPacket =
+            fromParts(PacketType.HEARTBEAT_PONG, CcftFlags.NONE, ptsUs, timing.toPayload())
+
+        /**
          * Encodes a [ControlHello] message into a 0x10 packet.
          */
         fun controlHello(ptsUs: Long, hello: ControlHello): CcftPacket {

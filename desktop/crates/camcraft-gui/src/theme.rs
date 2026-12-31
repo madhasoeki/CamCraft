@@ -187,6 +187,20 @@ pub fn decode_latency_color(decode_ms: f32) -> Color32 {
     }
 }
 
+/// Maps total latency (ms) to green within the target (35 ms over USB, 60 ms over Wi-Fi), amber up
+/// to twice the target, and red beyond.
+#[must_use]
+pub fn total_latency_color(total_ms: f64, wifi: bool) -> Color32 {
+    let target_ms = if wifi { 60.0 } else { 35.0 };
+    if total_ms <= target_ms {
+        COLOR_STATUS_EMERALD
+    } else if total_ms <= target_ms * 2.0 {
+        COLOR_STATUS_AMBER
+    } else {
+        COLOR_STATUS_ROSE
+    }
+}
+
 /// Renders a compact rounded status pill badge.
 pub fn pill_badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) -> egui::Response {
     egui::Frame::new()
@@ -1048,5 +1062,14 @@ mod tests {
         assert_eq!(decode_latency_color(4.2), COLOR_STATUS_EMERALD);
         assert_eq!(decode_latency_color(10.0), COLOR_STATUS_AMBER);
         assert_eq!(decode_latency_color(18.5), COLOR_STATUS_ROSE);
+    }
+
+    #[test]
+    fn total_latency_color_uses_the_target_of_the_connection() {
+        assert_eq!(total_latency_color(35.0, false), COLOR_STATUS_EMERALD);
+        assert_eq!(total_latency_color(50.0, false), COLOR_STATUS_AMBER);
+        assert_eq!(total_latency_color(50.0, true), COLOR_STATUS_EMERALD);
+        assert_eq!(total_latency_color(71.0, false), COLOR_STATUS_ROSE);
+        assert_eq!(total_latency_color(121.0, true), COLOR_STATUS_ROSE);
     }
 }

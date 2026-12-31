@@ -7,7 +7,7 @@ mod pairing;
 
 pub use pairing::*;
 
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::{Buf, BufMut, Bytes, BytesMut};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -431,6 +431,22 @@ impl PacketHeader {
     }
 }
 
+/// Optional payload of a `HEARTBEAT_PONG` from Android, used to measure latency.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PongTiming {
+    /// Current time of the clock that stamps video frames, in microseconds.
+    pub clock_us: u64,
+    /// Average time from camera timestamp to encoded frame since the previous report.
+    pub encode_us: u32,
+    /// Average time from encoded frame to finished socket write since the previous report.
+    pub send_us: u32,
+}
+
+impl PongTiming {
+    /// Encoded size in bytes.
+    pub const LEN: usize = 16;
+}
+
 /// A complete CCFT v1 packet comprising a 20-byte header and binary payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Packet {
@@ -513,6 +529,37 @@ impl Packet {
             pts_us,
             Bytes::new(),
         )
+    }
+
+    /// Creates a heartbeat pong that also reports the phone's video timing.
+    #[must_use]
+    pub fn heartbeat_pong_with_timing(pts_us: u64, timing: PongTiming) -> Self {
+        let mut payload = BytesMut::with_capacity(PongTiming::LEN);
+        payload.put_u64(timing.clock_us);
+        payload.put_u32(timing.encode_us);
+        payload.put_u32(timing.send_us);
+        Self::from_parts(
+            PacketType::HeartbeatPong,
+            FrameFlags::empty(),
+            pts_us,
+            payload.freeze(),
+        )
+    }
+
+    /// Reads the timing in a heartbeat pong; `None` if the sender did not include it.
+    #[must_use]
+    pub fn pong_timing(&self) -> Option<PongTiming> {
+        if self.header.packet_type != PacketType::HeartbeatPong
+            || self.payload.len() < PongTiming::LEN
+        {
+            return None;
+        }
+        let mut payload = self.payload.as_ref();
+        Some(PongTiming {
+            clock_us: payload.get_u64(),
+            encode_us: payload.get_u32(),
+            send_us: payload.get_u32(),
+        })
     }
 
     /// Encodes a [`ControlHello`] message into a `0x10` packet.
@@ -973,6 +1020,36 @@ mod tests {
         }
 
         assert!(buffer.is_empty());
+    }
+
+    #[test]
+    fn pong_timing_matches_the_shared_vector_and_is_optional() {
+        let timing = PongTiming {
+            clock_us: 0x0102_0304_0506_0708,
+            encode_us: 21_500,
+            send_us: 900,
+        };
+        let packet = Packet::heartbeat_pong_with_timing(77, timing);
+        // Same bytes as in `CcftProtocolTest.kt`.
+        assert_eq!(
+            packet.payload.as_ref(),
+            &[1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0x53, 0xFC, 0, 0, 0x03, 0x84]
+        );
+        let mut buffer = BytesMut::new();
+        encode(&packet, &mut buffer);
+        let decoded = decode(&mut buffer).unwrap().expect("pong decoded");
+        assert_eq!(decoded.header.pts_us, 77);
+        assert_eq!(decoded.pong_timing(), Some(timing));
+
+        assert_eq!(Packet::heartbeat_pong(77).pong_timing(), None);
+        let mut short = packet.clone();
+        short.payload.truncate(15);
+        assert_eq!(short.pong_timing(), None);
+        let mut longer = packet.payload.to_vec();
+        longer.extend_from_slice(b"future");
+        let mut extended = packet;
+        extended.payload = longer.into();
+        assert_eq!(extended.pong_timing(), Some(timing));
     }
 
     #[test]

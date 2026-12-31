@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - **Wi-Fi pairing.** The phone now refuses unknown PCs on Wi-Fi. The first time a PC connects, both screens show a 4-digit code and you tap **Allow** on the phone; later connections are automatic. The **PCs** button in the Android app lists approved PCs and removes them. USB is unchanged. **Update the PC and the phone together:** older desktop versions cannot connect to this Android version over Wi-Fi (`docs/PROTOCOL.md` §6).
 
+- **Latency display.** The desktop header now shows the total latency from the phone's camera to the virtual camera. Hover over it to see where the time goes: camera and encoding, sending, network, decoding, and virtual camera. The CLI prints the same numbers every second. Needs this version on both the PC and the phone; otherwise the header keeps showing the round-trip time.
+
 ### Fixed
 - **Android:** Impossible `ConfigureStream` values (such as a zero width) are now rejected. Previously they stopped the video and were reused for every later connection until the settings were changed.
 

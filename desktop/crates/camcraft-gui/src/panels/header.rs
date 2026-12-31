@@ -1,6 +1,7 @@
+use camcraft_core::latency::LatencyBreakdown;
 use eframe::egui::{self, Stroke, Vec2};
 
-use crate::session::{GuiCommand, PerformanceProfile, UpdateUiState};
+use crate::session::{ConnectionMode, GuiCommand, PerformanceProfile, UpdateUiState};
 use crate::theme::{
     self, COLOR_ACCENT_BLUE, COLOR_BG_STAGE, COLOR_BORDER_SUBTLE, COLOR_STATUS_AMBER,
     COLOR_STATUS_EMERALD, COLOR_STATUS_ROSE, COLOR_SURFACE_CARD, COLOR_SURFACE_ELEVATED,
@@ -9,6 +10,27 @@ use crate::theme::{
 use crate::{CamCraftApp, ConnectionStatus};
 
 use super::separator_dot;
+
+/// Explains the total latency stage by stage.
+fn latency_details(latency: &LatencyBreakdown, rtt_ms: f64) -> String {
+    format!(
+        "Camera and encoding  {:.1} ms\n\
+         Sending from phone   {:.1} ms\n\
+         Network              {:.1} ms\n\
+         Decoding             {:.1} ms\n\
+         Virtual camera       {:.1} ms\n\
+         Slowest frame        {:.1} ms\n\
+         Round trip (RTT)     {rtt_ms:.1} ms\n\n\
+         Accurate to ±{:.1} ms. Does not include the app that shows the camera or your monitor.",
+        latency.capture_encode_ms,
+        latency.phone_send_ms,
+        latency.network_ms,
+        latency.decode_ms,
+        latency.output_ms,
+        latency.max_total_ms,
+        latency.clock_error_ms,
+    )
+}
 
 /// Renders the Top Studio Header & Telemetry Strip.
 pub(crate) fn render_telemetry_bar(app: &mut CamCraftApp, ui: &mut egui::Ui) {
@@ -101,11 +123,24 @@ pub(crate) fn render_telemetry_bar(app: &mut CamCraftApp, ui: &mut egui::Ui) {
 
                 separator_dot(ui);
 
-                ui.label(
-                    egui::RichText::new(format!("RTT {:.1} ms", app.stats.rtt_ms))
-                        .color(COLOR_TEXT_SECONDARY)
-                        .monospace(),
-                );
+                if let Some(latency) = &app.stats.latency {
+                    let wifi = app.status == ConnectionStatus::Connected(ConnectionMode::Wifi);
+                    let color = theme::total_latency_color(latency.total_ms, wifi);
+                    ui.label(
+                        egui::RichText::new(format!("Latency {:.0} ms", latency.total_ms))
+                            .color(color)
+                            .monospace(),
+                    )
+                    .on_hover_text(
+                        egui::RichText::new(latency_details(latency, app.stats.rtt_ms)).monospace(),
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new(format!("RTT {:.1} ms", app.stats.rtt_ms))
+                            .color(COLOR_TEXT_SECONDARY)
+                            .monospace(),
+                    );
+                }
 
                 separator_dot(ui);
 

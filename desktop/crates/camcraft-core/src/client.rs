@@ -25,6 +25,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
 use tracing::{debug, error, info, warn};
 
+use crate::latency::{LatencyBreakdown, LatencyTracker};
 use crate::pairing::{self, PairingError, PairingHandshake};
 
 /// Commands kept while the phone has not opened the session yet. Senders wait once this and the
@@ -97,6 +98,8 @@ pub struct StreamStats {
     pub total_video_bytes: u64,
     /// Count of received IDR keyframes.
     pub keyframe_count: u64,
+    /// Latency per stage; `None` until measured or if the phone does not report its timing.
+    pub latency: Option<LatencyBreakdown>,
 }
 
 impl Default for StreamStats {
@@ -108,6 +111,7 @@ impl Default for StreamStats {
             total_frames: 0,
             total_video_bytes: 0,
             keyframe_count: 0,
+            latency: None,
         }
     }
 }
@@ -183,6 +187,8 @@ pub struct ClientConfig {
     pub read_buffer_capacity: usize,
     /// Directory of this PC's pairing key (defaults to the per-user data directory).
     pub identity_dir: Option<PathBuf>,
+    /// Latency samples; give the decoder worker a clone to complete the measurement.
+    pub latency: LatencyTracker,
 }
 
 impl ClientConfig {
@@ -196,6 +202,7 @@ impl ClientConfig {
             read_timeout: DEFAULT_READ_TIMEOUT,
             read_buffer_capacity: 262_144,
             identity_dir: None,
+            latency: LatencyTracker::default(),
         }
     }
 
@@ -209,6 +216,7 @@ impl ClientConfig {
             read_timeout: DEFAULT_READ_TIMEOUT,
             read_buffer_capacity: 262_144,
             identity_dir: None,
+            latency: LatencyTracker::default(),
         }
     }
 
@@ -590,6 +598,8 @@ where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    config.latency.reset();
+
     // Session-scoped stop flag so a single connection drop does not mutate caller's `shutdown`.
     let session_stop = Arc::new(AtomicBool::new(false));
 
@@ -706,6 +716,7 @@ where
                 stats.fps = interval_frames as f64 / secs;
                 stats.bitrate_mbps = (interval_bytes as f64 * 8.0) / (secs * 1_000_000.0);
                 stats.rtt_ms = last_rtt_ms;
+                stats.latency = config.latency.take_report();
 
                 let _ = event_tx.send(ClientEvent::Stats(stats)).await;
 
@@ -757,6 +768,9 @@ where
                         let rtt_us = now_us.saturating_sub(ping_pts);
                         last_rtt_ms = rtt_us as f64 / 1000.0;
                         stats.rtt_ms = last_rtt_ms;
+                        if let Some(timing) = packet.pong_timing() {
+                            config.latency.on_pong(ping_pts, now_us, timing);
+                        }
                         debug!(rtt_ms = %format!("{:.2}", last_rtt_ms), "Received HEARTBEAT_PONG (0xFF)");
                     }
                     PacketType::HeartbeatPing => {
@@ -1146,6 +1160,7 @@ mod tests {
             read_timeout: Duration::from_secs(3),
             read_buffer_capacity: 64 * 1024,
             identity_dir: None,
+            latency: LatencyTracker::default(),
         };
 
         let (event_tx, mut event_rx) = mpsc::channel(32);
@@ -1419,6 +1434,7 @@ mod tests {
             read_timeout: Duration::from_millis(120),
             read_buffer_capacity: 4096,
             identity_dir: None,
+            latency: LatencyTracker::default(),
         };
         let (event_tx, mut event_rx) = mpsc::channel(32);
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -1489,6 +1505,7 @@ mod tests {
             read_timeout: Duration::from_millis(80),
             read_buffer_capacity: 4096,
             identity_dir: None,
+            latency: LatencyTracker::default(),
         };
         let (event_tx_2, mut event_rx_2) = mpsc::channel(32);
         let shutdown_2 = Arc::new(AtomicBool::new(false));
@@ -1594,6 +1611,7 @@ mod tests {
             read_timeout: Duration::from_secs(5),
             read_buffer_capacity: 4096,
             identity_dir: None,
+            latency: LatencyTracker::default(),
         };
         let (event_tx, mut event_rx) = mpsc::channel(32);
         let shutdown = Arc::new(AtomicBool::new(false));

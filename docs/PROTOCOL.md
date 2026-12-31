@@ -66,7 +66,22 @@ Agar selaras dengan batas *alignment* 4-byte, ukuran header ditetapkan tepat **2
 | `0x22` | `PAIR_REVEAL` | Android -> PC | UTF-8 JSON | Membuka nonce HP; persetujuan pengguna sedang ditunggu (lihat §6). |
 | `0x23` | `PAIR_STATUS` | Android -> PC | UTF-8 JSON | Hasil: disetujui, ditolak, atau gagal (lihat §6). |
 | `0xFE` | `HEARTBEAT_PING` | Dua Arah | Kosong (`payload_len = 0`) | Dikirim setiap 1.000 ms jika tidak ada lalu lintas kontrol untuk mendeteksi putusnya koneksi. |
-| `0xFF` | `HEARTBEAT_PONG` | Dua Arah | Kosong (`payload_len = 0`) | Balasan langsung terhadap `HEARTBEAT_PING` dengan menyalin `pts_us` dari ping (digunakan untuk menghitung *Round-Trip Time / Latency*). |
+| `0xFF` | `HEARTBEAT_PONG` | Dua Arah | Kosong, atau 16 byte waktu video dari Android (§3.1) | Balasan langsung terhadap `HEARTBEAT_PING` dengan menyalin `pts_us` dari ping (digunakan untuk menghitung *Round-Trip Time* dan latensi). |
+
+### 3.1 Waktu Video di `HEARTBEAT_PONG` (Opsional)
+
+Jam HP dan jam PC tidak berhubungan, jadi PC tidak bisa menghitung latensi dari `pts_us` frame saja. Karena itu Android menyertakan payload berikut (semua *Big-Endian*) saat video sedang dikirim:
+
+| Byte Offset | Nama Field | Tipe Data | Deskripsi |
+| :--- | :--- | :--- | :--- |
+| `0..8` | `clock_us` | `u64` | Waktu sekarang, dalam mikrodetik, dari **jam yang sama** dengan `pts_us` frame video. Dibaca tepat sebelum PONG ditulis ke soket. |
+| `8..12` | `encode_us` | `u32` | Rata-rata waktu dari *timestamp* kamera sampai frame selesai dikodekan, sejak laporan sebelumnya. |
+| `12..16` | `send_us` | `u32` | Rata-rata waktu dari frame selesai dikodekan sampai selesai ditulis ke soket, sejak laporan sebelumnya. |
+
+- Payload kosong berarti latensi tidak diketahui: belum ada frame terkirim sejak laporan sebelumnya, jam frame tidak dikenali, atau aplikasi versi lama. Penerima tidak boleh menganggapnya kesalahan.
+- Payload yang lebih pendek dari 16 byte diperlakukan sebagai kosong. Byte setelah ke-16 diabaikan.
+- Selama pairing (§6), PONG selalu kosong karena PC belum disetujui.
+- PC menghitung selisih jam sebagai `clock_us - (waktu ping dikirim + RTT / 2)` dan memakai sampel dengan RTT terkecil. Kesalahannya paling besar setengah RTT itu.
 
 ---
 

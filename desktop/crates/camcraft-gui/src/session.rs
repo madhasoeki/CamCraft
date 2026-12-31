@@ -18,6 +18,7 @@ use camcraft_core::decoder::{
     spawn_decoder_worker_optimized,
 };
 use camcraft_core::discovery::{DiscoveryEvent, MdnsScanner};
+use camcraft_core::latency::LatencyTracker;
 use camcraft_core::updater::{
     self, InstallAction, InstallOutcome, ReleaseInfo, UpdateCheckOutcome, UpdateConfig,
 };
@@ -1331,6 +1332,7 @@ async fn start_connection(
 
     let ctx_preview = ctx.clone();
     let internal_tx_kf = internal_tx.clone();
+    let latency = LatencyTracker::default();
     let worker_opts = LowLatencyWorkerOptions {
         preview_tx: Some(frame_tx.clone()),
         preview_recycle_rx: Some(preview_recycle_rx.clone()),
@@ -1343,6 +1345,7 @@ async fn start_connection(
             });
         })),
         decoder_options: DecoderOptions::default(),
+        latency: Some(latency.clone()),
     };
 
     let decoder_thread = match spawn_decoder_worker_optimized(
@@ -1442,11 +1445,12 @@ async fn start_connection(
 
     let client_task = tokio::spawn(async move {
         let (event_tx, mut event_rx) = mpsc::channel::<ClientEvent>(128);
-        let cfg = if mode == ConnectionMode::UsbAoa {
+        let mut cfg = if mode == ConnectionMode::UsbAoa {
             ClientConfig::usb_default()
         } else {
             ClientConfig::new(endpoint_c.clone())
         };
+        cfg.latency = latency;
         let client_shutdown = shutdown_c.clone();
 
         let net_fut = async move {
