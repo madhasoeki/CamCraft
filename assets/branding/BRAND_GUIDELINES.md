@@ -22,7 +22,7 @@ Berkas lain yang dibuat dari logo ini harus ikut diganti saat logonya berubah:
 
 - `desktop/crates/camcraft-gui/assets/icon-64.rgba` — ikon jendela dan logo di dalam GUI (dari `camcraft-symbol-small.svg`)
 - `packaging/windows/camcraft.ico` — 16–40 px dari versi kecil, 48–256 px dari ikon utama
-- `android/app/src/main/res/` — `drawable-nodpi/ic_launcher_foreground.webp`, `ic_launcher_background.xml`, `ic_launcher_monochrome.xml`, `ic_stat_camcraft.xml`, dan `ic_camcraft_brand_mark.xml`
+- `android/app/src/main/res/` — `drawable-nodpi/ic_launcher_foreground.webp`, `drawable/ic_launcher_background.xml`, `drawable/ic_launcher_monochrome.xml`, `drawable/ic_stat_camcraft.xml`, dan `drawable/ic_camcraft_brand_mark.xml`
 
 ## 3. Warna
 
