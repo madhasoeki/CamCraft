@@ -12,6 +12,8 @@ const COLUMN_WIDTH: f32 = 480.0;
 /// Shows the ways to connect a phone.
 pub(crate) fn render_connect_screen(app: &mut CamCraftApp, ui: &mut egui::Ui) {
     theme::centered_column(ui, "connect_screen", COLUMN_WIDTH, true, |ui| {
+        theme::icon_widget(ui, 96.0, StudioIcon::BrandMark, COLOR_TEXT);
+        ui.add_space(16.0);
         theme::screen_title(
             ui,
             "Connect your phone",

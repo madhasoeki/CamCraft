@@ -776,19 +776,27 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: StudioIcon, color: 
     }
 }
 
-/// Paints the CamCraft tarsier inside `rect`, from the same 64 px image as the window icon.
+/// Paints the CamCraft tarsier inside `rect`: the detailed drawing where the screen has enough
+/// pixels for its fur, otherwise the simplified drawing that is also the window icon.
 fn paint_brand_mark(painter: &egui::Painter, rect: Rect) {
-    const SIDE: usize = 64;
-    const RGBA: &[u8; SIDE * SIDE * 4] = include_bytes!("../assets/icon-64.rgba");
+    const MIN_DETAILED_PIXELS: f32 = 48.0;
+    const DETAILED: &[u8; 192 * 192 * 4] = include_bytes!("../assets/logo-192.rgba");
+    const SIMPLE: &[u8; 64 * 64 * 4] = include_bytes!("../assets/icon-64.rgba");
 
     let ctx = painter.ctx();
-    let id = egui::Id::unique("camcraft_brand_mark");
+    let pixels = rect.width().min(rect.height()) * ctx.pixels_per_point();
+    let (name, side, rgba) = if pixels >= MIN_DETAILED_PIXELS {
+        ("camcraft_logo", 192, DETAILED.as_slice())
+    } else {
+        ("camcraft_logo_simple", 64, SIMPLE.as_slice())
+    };
+    let id = egui::Id::unique(name);
     let cached = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id));
     let texture = cached.unwrap_or_else(|| {
-        let image = egui::ColorImage::from_rgba_unmultiplied([SIDE, SIDE], RGBA);
+        let image = egui::ColorImage::from_rgba_unmultiplied([side, side], rgba);
         let options =
             egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
-        let texture = ctx.load_texture("camcraft_brand_mark", image, options);
+        let texture = ctx.load_texture(name, image, options);
         ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
         texture
     });
