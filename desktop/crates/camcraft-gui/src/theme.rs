@@ -776,19 +776,19 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: StudioIcon, color: 
     }
 }
 
-/// Paints the CamCraft tarsier inside `rect`: the detailed drawing where the screen has enough
-/// pixels for its fur, otherwise the simplified drawing that is also the window icon.
+/// Paints the CamCraft tarsier inside `rect`. With few pixels it shows only the face, because the
+/// fur of the whole animal would blur.
 fn paint_brand_mark(painter: &egui::Painter, rect: Rect) {
-    const MIN_DETAILED_PIXELS: f32 = 48.0;
-    const DETAILED: &[u8; 192 * 192 * 4] = include_bytes!("../assets/logo-192.rgba");
-    const SIMPLE: &[u8; 64 * 64 * 4] = include_bytes!("../assets/icon-64.rgba");
+    const MIN_WHOLE_PIXELS: f32 = 48.0;
+    const WHOLE: &[u8; 192 * 192 * 4] = include_bytes!("../assets/logo-192.rgba");
+    const FACE: &[u8; 72 * 72 * 4] = include_bytes!("../assets/logo-face-72.rgba");
 
     let ctx = painter.ctx();
     let pixels = rect.width().min(rect.height()) * ctx.pixels_per_point();
-    let (name, side, rgba) = if pixels >= MIN_DETAILED_PIXELS {
-        ("camcraft_logo", 192, DETAILED.as_slice())
+    let (name, side, rgba) = if pixels >= MIN_WHOLE_PIXELS {
+        ("camcraft_logo", 192, WHOLE.as_slice())
     } else {
-        ("camcraft_logo_simple", 64, SIMPLE.as_slice())
+        ("camcraft_logo_face", 72, FACE.as_slice())
     };
     let id = egui::Id::unique(name);
     let cached = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id));

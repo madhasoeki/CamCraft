@@ -20,8 +20,9 @@ Versi PNG ada di `png/`, ikon situs di `web/`, dan berkas `.desktop` di `linux/`
 
 Berkas lain yang dibuat dari logo ini harus ikut diganti saat logonya berubah:
 
-- `desktop/crates/camcraft-gui/assets/icon-64.rgba` — ikon jendela dan logo di dalam GUI di bawah 48 px (dari `camcraft-symbol-small.svg`)
+- `desktop/crates/camcraft-gui/assets/icon-64.rgba` — ikon jendela (dari `camcraft-symbol-small.svg`)
 - `desktop/crates/camcraft-gui/assets/logo-192.rgba` — logo di dalam GUI untuk 48 px ke atas (192 px dari ikon utama)
+- `desktop/crates/camcraft-gui/assets/logo-face-72.rgba` — logo di dalam GUI di bawah 48 px (potongan wajah dari ikon utama, supaya bulunya tetap terlihat)
 - `packaging/windows/camcraft.ico` — 16–40 px dari versi kecil, 48–256 px dari ikon utama
 - `android/app/src/main/res/` — `drawable-nodpi/ic_launcher_foreground.webp`, `drawable/ic_launcher_background.xml`, `drawable/ic_launcher_monochrome.xml`, `drawable/ic_stat_camcraft.xml`, dan `drawable/ic_camcraft_brand_mark.xml`
 

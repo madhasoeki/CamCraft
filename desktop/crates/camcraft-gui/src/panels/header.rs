@@ -18,7 +18,7 @@ pub(crate) fn render_top_bar(app: &mut CamCraftApp, ui: &mut egui::Ui) {
             return;
         }
 
-        theme::icon_widget(ui, 28.0, StudioIcon::BrandMark, Color32::WHITE);
+        theme::icon_widget(ui, 36.0, StudioIcon::BrandMark, Color32::WHITE);
         ui.add_space(4.0);
         match (&app.device_name, app.connection_mode()) {
             (Some(name), Some(mode)) => {
