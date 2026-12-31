@@ -36,7 +36,7 @@ Pengguna PC sering membutuhkan webcam berkualitas tinggi untuk rapat daring (Zoo
 
 ### P0 — Fitur Inti (MVP v0.1: Fedora Linux + Android via USB & Wi-Fi)
 - **FR-01: High-Resolution Video Streaming:** Mendukung resolusi 720p, 1080p (Full HD), dan 4K (2160p — jika didukung sensor HP) dengan pilihan *frame rate* 30fps dan 60fps menggunakan kompresi perangkat keras H.264.
-- **FR-02: Koneksi Kabel USB (Ultra-Low Latency):** Mendukung koneksi melalui kabel USB menggunakan jembatan [ADB Port Forwarding](https://hacktricks.wiki/en/mobile-pentesting/android-app-pentesting/adb-commands.html) (`adb forward tcp:9876 tcp:9876`) untuk stabilitas tinggi dan latensi di bawah 35 ms.
+- **FR-02: Koneksi Kabel USB (Ultra-Low Latency):** Mendukung koneksi melalui kabel USB menggunakan jembatan [ADB Port Forwarding](https://hacktricks.wiki/en/mobile-pentesting/android-app-pentesting/adb-commands.html) (`adb forward tcp:9876 tcp:9876`) untuk stabilitas tinggi dan latensi tambahan di bawah 35 ms (lihat §5).
 - **FR-03: Koneksi Nirkabel (Wi-Fi LAN):** Mendukung koneksi melalui jaringan Wi-Fi lokal yang sama menggunakan soket TCP/UDP dan penemuan perangkat otomatis (*mDNS / Zeroconf*) atau input IP / pemindaian QR Code.
 - **FR-04: Virtual Camera Linux (`v4l2loopback`):** Meneruskan *decoded frame* (format `YUV420p` / `YUYV`) langsung ke device `/dev/videoX` berlabel `"CamCraft Virtual Camera"` dengan kompatibilitas penuh terhadap Chromium, Firefox, Discord/Vesktop, dan OBS.
 - **FR-05: Kamera Kontrol Dua Arah (Two-Way Camera Controls):** Baik dari layar HP maupun dari aplikasi GUI Desktop di Fedora, pengguna dapat:
@@ -58,11 +58,13 @@ Pengguna PC sering membutuhkan webcam berkualitas tinggi untuk rapat daring (Zoo
 ## 5. Kebutuhan Non-Fungsional (Performance & Quality)
 | Parameter | Target Metrik |
 | :--- | :--- |
-| **Latensi End-to-End (USB)** | `<= 35 ms` pada 1080p @ 60fps |
-| **Latensi End-to-End (Wi-Fi 5GHz)** | `<= 60 ms` pada 1080p @ 60fps |
+| **Latensi Tambahan (USB)** | `<= 35 ms` pada 1080p @ 60fps |
+| **Latensi Tambahan (Wi-Fi 5GHz)** | `<= 60 ms` pada 1080p @ 60fps |
 | **Penggunaan CPU Desktop (Fedora)** | `< 8%` pada prosesor modern saat menggunakan VA-API / hardware decode |
 | **Penggunaan Memori Desktop** | `< 80 MB` RSS untuk daemon + GUI |
 | **Stabilitas Sesi** | Mampu berjalan nonstop `>= 4 jam` tanpa *memory leak* atau pergeseran sinkronisasi (*audio-video drift*) |
+
+**Latensi tambahan** dihitung dari saat kamera HP selesai memproses frame sampai frame ditulis ke kamera virtual. Waktu kamera sendiri (eksposur dan pemrosesan gambar) tidak termasuk karena ditentukan oleh perangkat keras HP, begitu juga aplikasi yang menampilkan kamera dan monitor. GUI dan CLI tetap menampilkan latensi total beserta waktu kamera.
 
 ---
 

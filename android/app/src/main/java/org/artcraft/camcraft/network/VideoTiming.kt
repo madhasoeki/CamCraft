@@ -11,7 +11,8 @@ import org.artcraft.camcraft.protocol.PongTiming
  * detected: a frame cannot be encoded before it was captured, and a timestamp that is ahead of
  * `nanoTime()` must therefore come from the other clock.
  *
- * [onFrameSent] runs on the video writer thread and [takeReport] on the packet reader thread.
+ * [onCameraFrame] runs on a camera thread, [onFrameSent] on the video writer thread, and
+ * [takeReport] on the packet reader thread.
  */
 internal class VideoTiming(
     private val nanoTime: () -> Long = System::nanoTime,
@@ -21,6 +22,18 @@ internal class VideoTiming(
     private var frames = 0L
     private var encodeSumUs = 0L
     private var sendSumUs = 0L
+    private var cameraFrames = 0L
+    private var cameraSumUs = 0L
+
+    /** Records that the camera just finished the frame it had stamped with [timestampNs]. */
+    @Synchronized
+    fun onCameraFrame(timestampNs: Long) {
+        var cameraUs = (nanoTime() - timestampNs) / 1_000
+        if (cameraUs < 0) cameraUs = (elapsedRealtimeNanos() - timestampNs) / 1_000
+        if (cameraUs !in 0..MAX_ENCODE_US) return
+        cameraFrames++
+        cameraSumUs += cameraUs
+    }
 
     /** Records a frame that was captured at [ptsUs], encoded at [encodedNs] (`nanoTime`), and just sent. */
     @Synchronized
@@ -43,14 +56,19 @@ internal class VideoTiming(
     @Synchronized
     fun takeReport(): PongTiming? {
         if (frames == 0L) return null
+        val untilEncodedUs = encodeSumUs / frames
+        val cameraUs = if (cameraFrames == 0L) 0 else minOf(cameraSumUs / cameraFrames, untilEncodedUs)
         val report = PongTiming(
             clockUs = (if (usesElapsedRealtime) elapsedRealtimeNanos() else nanoTime()) / 1_000,
-            encodeUs = (encodeSumUs / frames).toInt(),
+            cameraUs = cameraUs.toInt(),
+            encodeUs = (untilEncodedUs - cameraUs).toInt(),
             sendUs = (sendSumUs / frames).coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),
         )
         frames = 0
         encodeSumUs = 0
         sendSumUs = 0
+        cameraFrames = 0
+        cameraSumUs = 0
         return report
     }
 

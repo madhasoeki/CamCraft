@@ -23,7 +23,7 @@ class VideoTimingTest {
     fun `averages frames since the previous report`() {
         sendFrame(encodeUs = 20_000, sendUs = 1_000)
         sendFrame(encodeUs = 30_000, sendUs = 3_000)
-        assertEquals(PongTiming(nowUs, 25_000, 2_000), timing.takeReport())
+        assertEquals(PongTiming(nowUs, 0, 25_000, 2_000), timing.takeReport())
         assertNull(timing.takeReport())
     }
 
@@ -31,14 +31,14 @@ class VideoTimingTest {
     fun `nanoTime timestamps are recognized after the phone has slept`() {
         sleptUs = 3_600_000_000
         sendFrame(encodeUs = 20_000, sendUs = 1_000)
-        assertEquals(PongTiming(nowUs, 20_000, 1_000), timing.takeReport())
+        assertEquals(PongTiming(nowUs, 0, 20_000, 1_000), timing.takeReport())
     }
 
     @Test
     fun `elapsedRealtime timestamps are recognized after the phone has slept`() {
         sleptUs = 3_600_000_000
         sendFrame(encodeUs = 20_000, sendUs = 1_000, ptsOffsetUs = sleptUs)
-        assertEquals(PongTiming(nowUs + sleptUs, 20_000, 1_000), timing.takeReport())
+        assertEquals(PongTiming(nowUs + sleptUs, 0, 20_000, 1_000), timing.takeReport())
     }
 
     @Test
@@ -46,5 +46,25 @@ class VideoTimingTest {
         sendFrame(encodeUs = 20_000, sendUs = 1_000, ptsOffsetUs = 7_000_000)
         sendFrame(encodeUs = 20_000, sendUs = 1_000, ptsOffsetUs = -7_000_000)
         assertNull(timing.takeReport())
+    }
+
+    @Test
+    fun `camera time is separated from encoding`() {
+        sleptUs = 3_600_000_000
+        timing.onCameraFrame((nowUs - 60_000) * 1_000)
+        timing.onCameraFrame((nowUs + sleptUs - 62_000) * 1_000)
+        timing.onCameraFrame((nowUs - 9_000_000) * 1_000) // implausible
+        sendFrame(encodeUs = 90_000, sendUs = 1_000)
+        assertEquals(PongTiming(nowUs, 61_000, 29_000, 1_000), timing.takeReport())
+
+        sendFrame(encodeUs = 90_000, sendUs = 1_000)
+        assertEquals("camera samples are not reused", PongTiming(nowUs, 0, 90_000, 1_000), timing.takeReport())
+    }
+
+    @Test
+    fun `camera time never exceeds the time until the frame was encoded`() {
+        timing.onCameraFrame((nowUs - 95_000) * 1_000)
+        sendFrame(encodeUs = 90_000, sendUs = 1_000)
+        assertEquals(PongTiming(nowUs, 90_000, 0, 1_000), timing.takeReport())
     }
 }

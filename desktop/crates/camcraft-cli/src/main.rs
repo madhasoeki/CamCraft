@@ -889,11 +889,13 @@ fn print_stats(stats: &StreamStats) {
     );
     if let Some(l) = &stats.latency {
         println!(
-            "[LATENCY] Total: {:.1} ms (±{:.1}, max {:.1}) | Camera+encode: {:.1} | Phone send: {:.1} | Network: {:.1} | Decode: {:.1} | Virtual camera: {:.1}",
+            "[LATENCY] Total: {:.1} ms (±{:.1}, max {:.1}) | Without camera: {:.1} | Camera: {:.1} | Encode: {:.1} | Phone send: {:.1} | Network: {:.1} | Decode: {:.1} | Virtual camera: {:.1}",
             l.total_ms,
             l.clock_error_ms,
             l.max_total_ms,
-            l.capture_encode_ms,
+            l.added_ms(),
+            l.camera_ms,
+            l.encode_ms,
             l.phone_send_ms,
             l.network_ms,
             l.decode_ms,

@@ -66,7 +66,8 @@ async fn run_phone(listener: TcpListener, reports_timing: bool) {
                 let pong = if reports_timing {
                     let timing = PongTiming {
                         clock_us: phone_clock_us(),
-                        encode_us: ENCODE_US as u32,
+                        camera_us: 15_000,
+                        encode_us: ENCODE_US as u32 - 15_000,
                         send_us: 0,
                     };
                     Packet::heartbeat_pong_with_timing(ping_pts, timing)
@@ -148,7 +149,8 @@ async fn receive(reports_timing: bool) -> StreamStats {
 #[tokio::test(flavor = "multi_thread")]
 async fn measures_latency_across_unrelated_clocks() {
     let latency = receive(true).await.latency.expect("latency is measured");
-    let stages = latency.capture_encode_ms
+    let stages = latency.camera_ms
+        + latency.encode_ms
         + latency.phone_send_ms
         + latency.network_ms
         + latency.decode_ms

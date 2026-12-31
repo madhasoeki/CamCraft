@@ -66,7 +66,7 @@ Agar selaras dengan batas *alignment* 4-byte, ukuran header ditetapkan tepat **2
 | `0x22` | `PAIR_REVEAL` | Android -> PC | UTF-8 JSON | Membuka nonce HP; persetujuan pengguna sedang ditunggu (lihat §6). |
 | `0x23` | `PAIR_STATUS` | Android -> PC | UTF-8 JSON | Hasil: disetujui, ditolak, atau gagal (lihat §6). |
 | `0xFE` | `HEARTBEAT_PING` | Dua Arah | Kosong (`payload_len = 0`) | Dikirim setiap 1.000 ms jika tidak ada lalu lintas kontrol untuk mendeteksi putusnya koneksi. |
-| `0xFF` | `HEARTBEAT_PONG` | Dua Arah | Kosong, atau 16 byte waktu video dari Android (§3.1) | Balasan langsung terhadap `HEARTBEAT_PING` dengan menyalin `pts_us` dari ping (digunakan untuk menghitung *Round-Trip Time* dan latensi). |
+| `0xFF` | `HEARTBEAT_PONG` | Dua Arah | Kosong, atau 20 byte waktu video dari Android (§3.1) | Balasan langsung terhadap `HEARTBEAT_PING` dengan menyalin `pts_us` dari ping (digunakan untuk menghitung *Round-Trip Time* dan latensi). |
 
 ### 3.1 Waktu Video di `HEARTBEAT_PONG` (Opsional)
 
@@ -75,11 +75,12 @@ Jam HP dan jam PC tidak berhubungan, jadi PC tidak bisa menghitung latensi dari 
 | Byte Offset | Nama Field | Tipe Data | Deskripsi |
 | :--- | :--- | :--- | :--- |
 | `0..8` | `clock_us` | `u64` | Waktu sekarang, dalam mikrodetik, dari **jam yang sama** dengan `pts_us` frame video. Dibaca tepat sebelum PONG ditulis ke soket. |
-| `8..12` | `encode_us` | `u32` | Rata-rata waktu dari *timestamp* kamera sampai frame selesai dikodekan, sejak laporan sebelumnya. |
-| `12..16` | `send_us` | `u32` | Rata-rata waktu dari frame selesai dikodekan sampai selesai ditulis ke soket, sejak laporan sebelumnya. |
+| `8..12` | `camera_us` | `u32` | Rata-rata waktu dari *timestamp* kamera sampai kamera selesai memproses frame (`onCaptureCompleted`), sejak laporan sebelumnya. `0` jika tidak diketahui; waktunya lalu termasuk di `encode_us`. |
+| `12..16` | `encode_us` | `u32` | Rata-rata waktu dari titik itu sampai frame selesai dikodekan, sejak laporan sebelumnya. |
+| `16..20` | `send_us` | `u32` | Rata-rata waktu dari frame selesai dikodekan sampai selesai ditulis ke soket, sejak laporan sebelumnya. |
 
 - Payload kosong berarti latensi tidak diketahui: belum ada frame terkirim sejak laporan sebelumnya, jam frame tidak dikenali, atau aplikasi versi lama. Penerima tidak boleh menganggapnya kesalahan.
-- Payload yang lebih pendek dari 16 byte diperlakukan sebagai kosong. Byte setelah ke-16 diabaikan.
+- Payload yang lebih pendek dari 20 byte diperlakukan sebagai kosong. Byte setelah ke-20 diabaikan.
 - Selama pairing (§6), PONG selalu kosong karena PC belum disetujui.
 - PC menghitung selisih jam sebagai `clock_us - (waktu ping dikirim + RTT / 2)` dan memakai sampel terbaik dalam sekitar satu menit terakhir. Kesalahan sebuah sampel paling besar setengah RTT-nya, ditambah pergeseran kedua jam sejak sampel itu diambil (diasumsikan 50 µs per detik).
 
