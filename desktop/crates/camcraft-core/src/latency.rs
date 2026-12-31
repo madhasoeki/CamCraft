@@ -28,8 +28,8 @@ const MAX_REPEATS: u32 = 3;
 /// Frames that may be inside the decoder at once.
 const MAX_FRAMES_IN_DECODER: usize = 16;
 
-/// A clock difference that moves more than this between pongs means a clock was changed.
-const CLOCK_JUMP_US: i64 = 100_000;
+/// Rounding in the comparison of two clock samples.
+const CLOCK_ROUNDING_US: i64 = 10;
 
 /// Larger clock differences or round trips (over 30,000 years) are nonsense from the phone.
 /// Rejecting them also keeps the arithmetic below from overflowing.
@@ -96,6 +96,12 @@ impl ClockSample {
     fn error_us(&self, at_us: u64) -> i64 {
         let age_us = diff_us(at_us, self.received_us).abs();
         self.rtt_us / 2 + age_us * CLOCK_DRIFT_PPM / 1_000_000
+    }
+
+    /// Whether one clock difference explains both samples. If not, a clock was changed.
+    fn agrees_with(&self, other: &Self) -> bool {
+        let largest_error_us = self.error_us(other.received_us) + other.rtt_us / 2;
+        (self.offset_us - other.offset_us).abs() <= largest_error_us + CLOCK_ROUNDING_US
     }
 }
 
@@ -175,12 +181,14 @@ impl LatencyTracker {
             received_us,
         };
         let mut state = self.state();
-        if let Some(last) = state.clock.back() {
-            let tolerance = CLOCK_JUMP_US + (last.rtt_us + rtt_us) / 2;
-            if (sample.offset_us - last.offset_us).abs() > tolerance {
-                // Frames timed with the old clock cannot be combined with the new one.
-                *state = State::default();
-            }
+        if state.clock.iter().any(|other| !sample.agrees_with(other)) {
+            // Frames timed with the old clock cannot be combined with the new one. The last
+            // report was still measured correctly and expires on its own.
+            *state = State {
+                last_report: state.last_report,
+                calls_without_report: state.calls_without_report,
+                ..State::default()
+            };
         }
         push_bounded(&mut state.clock, sample, CLOCK_WINDOW);
         push_bounded(&mut state.phone, timing, MAX_WAITING_REPORTS);
@@ -552,6 +560,41 @@ mod tests {
         let report = tracker.take_report().unwrap();
         assert_close(report.total_ms, 30.0);
         assert_close(report.clock_error_ms, 4.001);
+    }
+
+    #[test]
+    fn a_small_clock_step_replaces_the_old_estimate() {
+        let tracker = LatencyTracker::default();
+        frame(&tracker, PC_START);
+        pong(&tracker, PC_START, 1_000, 1_000, PC_START);
+        let before_step = tracker.take_report();
+        assert_close(before_step.unwrap().total_ms, 30.0);
+
+        // Time synchronization sets the PC clock back by 20 ms.
+        let step = 20_000;
+        let second = PC_START + 1_000_000;
+        frame(&tracker, second);
+        let timing = |captured: u64| PongTiming {
+            clock_us: phone_time(captured + 51_000),
+            first_pts_us: phone_time(captured),
+            last_pts_us: phone_time(captured),
+            frames: 1,
+            camera_us: 12_000,
+            encode_us: 8_000,
+            send_us: 1_000,
+        };
+        let sent = second + 50_000 - step;
+        tracker.on_pong(sent, sent + 2_000, timing(second));
+        // The frame was timed with the old clock, so the last report is only repeated.
+        assert_eq!(tracker.take_report(), before_step);
+
+        let third = second + 1_000_000;
+        let pts = phone_time(third);
+        tracker.on_decode_start(pts, third + 24_000 - step);
+        tracker.on_frame_written(pts, third + 39_000 - step, third + 40_000 - step);
+        let sent = third + 50_000 - step;
+        tracker.on_pong(sent, sent + 2_000, timing(third));
+        assert_close(tracker.take_report().unwrap().total_ms, 40.0);
     }
 
     #[test]
