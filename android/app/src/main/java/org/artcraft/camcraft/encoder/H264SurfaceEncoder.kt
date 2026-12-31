@@ -104,6 +104,12 @@ class H264SurfaceEncoder(
                     setInteger(MediaFormat.KEY_LATENCY, 1)
                 } catch (_: Exception) {}
 
+                // Qualcomm encoders ignore KEY_LATENCY and can hold one more frame without this. Other
+                // encoders ignore the key.
+                try {
+                    setInteger(KEY_QTI_LOW_LATENCY, 1)
+                } catch (_: Exception) {}
+
                 try {
                     setInteger(MediaFormat.KEY_OPERATING_RATE, fps)
                 } catch (_: Exception) {}
@@ -486,6 +492,7 @@ class H264SurfaceEncoder(
     }
 
     companion object {
+        private const val KEY_QTI_LOW_LATENCY = "vendor.qti-ext-enc-low-latency.enable"
         private const val TAG = "H264SurfaceEncoder"
         private const val INITIAL_SCRATCH_BUFFER_BYTES = 256 * 1024
         const val ANNEX_B_PREFIX_HEADROOM = 4
