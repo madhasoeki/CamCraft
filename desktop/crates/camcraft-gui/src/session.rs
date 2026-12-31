@@ -1780,7 +1780,9 @@ fn format_client_error(err: &ClientError) -> String {
 
 fn format_disconnect_reason(reason: &str) -> String {
     let lower = reason.to_ascii_lowercase();
-    if lower.starts_with("pairing ") {
+    if reason == ClientError::UsbAoa(UsbAoaError::PhoneSilent).to_string() {
+        UsbAoaError::PhoneSilent.to_string()
+    } else if lower.starts_with("pairing ") {
         // Already user-facing; it may quote a lower-level reason that matches a rule below.
         reason.to_owned()
     } else if is_usb_permission_denied_reason(reason) {
@@ -2113,6 +2115,14 @@ mod tests {
                 install_command: "sudo dnf install -y /tmp/camcraft-0.2.0-1.x86_64.rpm".to_owned(),
             }
         );
+    }
+
+    #[test]
+    fn silent_usb_phone_shows_only_the_guidance() {
+        let err = ClientError::UsbAoa(UsbAoaError::PhoneSilent);
+        let guidance = UsbAoaError::PhoneSilent.to_string();
+        assert_eq!(format_disconnect_reason(&err.to_string()), guidance);
+        assert_eq!(format_client_error(&err), guidance);
     }
 
     #[test]
