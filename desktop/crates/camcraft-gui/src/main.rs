@@ -103,6 +103,8 @@ pub(crate) struct CamCraftApp {
 
     pub(crate) status: ConnectionStatus,
     pub(crate) status_message: Option<String>,
+    /// Code to compare with the phone while it waits for approval.
+    pub(crate) pairing_code: Option<String>,
     pub(crate) device_name: Option<String>,
     pub(crate) cameras: Vec<CameraInfo>,
 
@@ -201,6 +203,7 @@ impl CamCraftApp {
             show_grid: false,
             status: ConnectionStatus::Disconnected,
             status_message: None,
+            pairing_code: None,
             device_name: None,
             cameras: Vec::new(),
             usb_transport: UsbTransportMode::default(),
@@ -278,11 +281,19 @@ impl CamCraftApp {
                 }
                 GuiUpdate::Connected(mode) => {
                     self.status = ConnectionStatus::Connected(mode);
+                    self.pairing_code = None;
                     self.vcam_standby = false;
                     if mode == ConnectionMode::UsbAoa {
                         self.usb_permission_denied = false;
                     }
                     self.status_message = None;
+                }
+                GuiUpdate::PairingCode { mode, code } => {
+                    self.status = ConnectionStatus::Connecting(mode);
+                    self.status_message = Some(format!(
+                        "Approve this PC on your phone if it shows code {code}"
+                    ));
+                    self.pairing_code = Some(code);
                 }
                 GuiUpdate::Reconnecting {
                     mode,
@@ -291,6 +302,7 @@ impl CamCraftApp {
                     reason,
                 } => {
                     self.status = ConnectionStatus::Reconnecting { mode, attempt };
+                    self.pairing_code = None;
                     self.stats = StreamStats::default();
                     self.decode_time_ms = 0.0;
                     self.audio_level = AudioLevelMetrics::silence(self.audio_muted);
@@ -520,6 +532,7 @@ impl CamCraftApp {
 
     fn reset_disconnected_state(&mut self, message: Option<String>) {
         self.status = ConnectionStatus::Disconnected;
+        self.pairing_code = None;
         self.vcam_active = false;
         self.vcam_standby = false;
         self.vcam_active_backend = None;

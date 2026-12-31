@@ -224,7 +224,7 @@ Daftar lengkap varian `"cmd"` yang wajib didukung:
 
 ## 6. Pairing Wi-Fi (`0x20`–`0x23`)
 
-> **Status implementasi:** format pesan dan fungsi kriptografi sudah tersedia di Rust dan Kotlin. Server Android **belum** mewajibkan pairing dan desktop belum menjawab tantangan; keduanya menyusul bersama antarmuka persetujuan.
+> **Implementasi:** `PairingGate.kt` (Android) dan `camcraft-core/src/pairing.rs` (desktop).
 
 Setiap PC memiliki satu pasangan kunci ECDSA P-256 permanen. Pengguna menyetujui PC satu kali di HP, lalu HP menyimpan kunci publiknya. Koneksi berikutnya dari kunci yang sama diterima otomatis. Kunci privat tidak pernah dikirim.
 
@@ -278,11 +278,11 @@ Vektor uji bersama ada di `pairing.rs` dan `PairingProtocolTest.kt`.
 2. Sebelum `approved`, Android hanya menerima `PAIR_RESPONSE` (satu kali) dan heartbeat, dengan payload maksimum **4.096 byte**. Paket lain menutup koneksi.
 3. Android memverifikasi tanda tangan **sebelum** menampilkan permintaan persetujuan atau mencocokkan kunci tersimpan. Jika gagal: `invalid`, lalu koneksi ditutup.
 4. Batas waktu: 10 detik untuk `PAIR_RESPONSE`, 60 detik untuk persetujuan pengguna (`expired`).
-5. Hanya satu permintaan persetujuan yang boleh aktif. Permintaan lain mendapat `busy`.
+5. Hanya satu permintaan persetujuan yang boleh aktif. Permintaan lain mendapat `busy`, begitu juga PC yang baru disetujui jika PC lain lebih dulu memulai sesi; persetujuannya tetap tersimpan. Jika HP sedang dipakai sesi lain, Android mengirim `busy` **tanpa** `PAIR_CHALLENGE`; hanya dalam kasus ini desktop boleh mencoba lagi otomatis karena belum mengirim identitasnya.
 6. `client_name` tidak tepercaya: buang karakter kontrol dan batasi 64 karakter sebelum ditampilkan.
 7. Setelah `denied`, `expired`, atau `invalid`, desktop tidak menyambung ulang otomatis. Hal yang sama berlaku jika koneksi putus setelah `PAIR_RESPONSE` dikirim dan sebelum `approved`; tanpa aturan ini penyerang dapat mengulang diam-diam sampai kodenya cocok.
 8. Android mengirim `PAIR_REVEAL` hanya setelah `PAIR_RESPONSE` lolos verifikasi, dan **bersamaan** dengan menampilkan permintaan persetujuan. Kunci dan `client_nonce` tidak boleh berubah setelahnya. Untuk kunci tersimpan, `PAIR_REVEAL` tidak dikirim.
 9. Desktop memeriksa bahwa `nonce` di `PAIR_REVEAL` cocok dengan `commitment` **sebelum** menampilkan kode. Jika tidak cocok, atau `PAIR_REVEAL` datang lebih dari sekali, koneksi ditutup tanpa menampilkan kode.
 
 ### 6.6 Batasan Keamanan
-Setelah diwajibkan, pairing mencegah perangkat lain di jaringan membuka sesi tanpa persetujuan pengguna. Perlindungan saat menyetujui bergantung pada pengguna yang benar-benar mencocokkan kode; penyerang aktif masih berpeluang 1 banding 10.000 per percobaan. Pairing **tidak** mengenkripsi video, audio, atau kontrol, tidak membuktikan identitas HP kepada PC, dan tidak melindungi dari penyerang aktif yang dapat membelokkan lalu lintas di antara keduanya.
+Pairing mencegah perangkat lain di jaringan membuka sesi tanpa persetujuan pengguna. Perlindungan saat menyetujui bergantung pada pengguna yang benar-benar mencocokkan kode; penyerang aktif masih berpeluang 1 banding 10.000 per percobaan. Pairing **tidak** mengenkripsi video, audio, atau kontrol, tidak membuktikan identitas HP kepada PC, dan tidak melindungi dari penyerang aktif yang dapat membelokkan lalu lintas di antara keduanya.

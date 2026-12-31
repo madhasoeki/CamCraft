@@ -11,7 +11,36 @@ use crate::theme::{
     COLOR_TEXT_PRIMARY, COLOR_TEXT_SECONDARY, StudioIcon,
 };
 
+fn render_pairing_code(ui: &mut egui::Ui, code: &str) {
+    theme::card_frame().show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        theme::section_title(ui, "Approve This PC on Your Phone");
+        ui.add_space(8.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                egui::RichText::new(code)
+                    .color(COLOR_TEXT_PRIMARY)
+                    .monospace()
+                    .strong()
+                    .size(36.0),
+            );
+        });
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(
+                "Tap Allow only if the phone shows the same code. If the codes differ, tap Deny.",
+            )
+            .color(COLOR_TEXT_SECONDARY),
+        );
+    });
+    ui.add_space(10.0);
+}
+
 pub(super) fn render_connect_tab(app: &mut CamCraftApp, ui: &mut egui::Ui) {
+    if let Some(code) = app.pairing_code.as_deref() {
+        render_pairing_code(ui, code);
+    }
+
     theme::card_frame().show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         theme::section_title(ui, "Device Connection");

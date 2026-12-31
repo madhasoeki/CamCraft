@@ -23,8 +23,11 @@ sealed class CcftProtocolException(message: String) : IOException(message) {
     class UnknownPacketType(val packetType: Byte) :
         CcftProtocolException("Unknown packet type: 0x%02X".format(packetType.toInt() and 0xFF))
 
-    class PayloadTooLarge(val payloadLen: Long) :
+    class PayloadTooLarge(
+        val payloadLen: Long,
+        maxPayloadBytes: Int = CcftProtocolConstants.MAX_PAYLOAD_BYTES,
+    ) :
         CcftProtocolException(
-            "Payload length $payloadLen exceeds maximum ${CcftProtocolConstants.MAX_PAYLOAD_BYTES}"
+            "Payload length $payloadLen exceeds maximum $maxPayloadBytes"
         )
 }

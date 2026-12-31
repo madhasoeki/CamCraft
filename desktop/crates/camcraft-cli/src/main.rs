@@ -485,6 +485,11 @@ async fn run_connect(args: ConnectArgs) -> Result<()> {
                         }
                         active_sender = Some(sender);
                     }
+                    ClientEvent::PairingCode(code) => {
+                        println!(
+                            "\nApprove this PC on your phone. Tap Allow only if it shows code {code}.\n"
+                        );
+                    }
                     ClientEvent::Hello(hello) => {
                         if !args.no_vmic {
                             let muted = args.mute_mic || hello.active_state.audio_muted;

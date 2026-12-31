@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -31,6 +32,7 @@ import org.artcraft.camcraft.network.StreamConnectionStatus
 import org.artcraft.camcraft.network.UsbAccessoryTransport
 import org.artcraft.camcraft.ui.CamCraftScreen
 import org.artcraft.camcraft.ui.OledSaverOverlay
+import org.artcraft.camcraft.ui.components.PairingRequestDialog
 import org.artcraft.camcraft.ui.rememberDeviceTelemetry
 import org.artcraft.camcraft.ui.theme.ArtCraftColors
 import org.artcraft.camcraft.ui.theme.CamCraftTheme
@@ -73,6 +75,9 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val serviceState by CamCraftStreamService.serviceState.collectAsStateWithLifecycle()
+            val pairingRequest by CamCraftStreamService.pairingRequest.collectAsStateWithLifecycle()
+            val pairedDesktops by CamCraftStreamService.pairedDesktops(this)
+                .collectAsStateWithLifecycle()
             val updateState by AppUpdateManager.state.collectAsStateWithLifecycle()
             val deviceTelemetry = rememberDeviceTelemetry()
             var isDimmed by rememberSaveable { mutableStateOf(false) }
@@ -80,8 +85,10 @@ class MainActivity : ComponentActivity() {
 
             LifecycleStartEffect(Unit) {
                 isForeground = true
+                CamCraftStreamService.setAppVisible(true)
                 onStopOrDispose {
                     isForeground = false
+                    CamCraftStreamService.setAppVisible(false)
                     CamCraftStreamService.detachPreviewView()
                 }
             }
@@ -110,6 +117,8 @@ class MainActivity : ComponentActivity() {
                         onTapToFocus = { CamCraftStreamService.focusAtPoint(it) },
                         showViewfinder = !isDimmed && isForeground,
                         telemetry = deviceTelemetry,
+                        pairedDesktops = pairedDesktops,
+                        onForgetDesktop = { CamCraftStreamService.forgetDesktop(this@MainActivity, it) },
                         updateState = updateState,
                         onUpdateAction = { AppUpdateManager.downloadAndInstall(this@MainActivity) },
                         onDismissUpdate = { AppUpdateManager.dismiss() },
@@ -123,6 +132,18 @@ class MainActivity : ComponentActivity() {
                             onExit = { isDimmed = false },
                             telemetry = deviceTelemetry,
                         )
+                    }
+
+                    pairingRequest?.let { request ->
+                        // A new dialog per request, so a press never carries over to another PC.
+                        key(request) {
+                            PairingRequestDialog(
+                                clientName = request.clientName,
+                                address = request.address,
+                                code = request.code,
+                                onAnswer = request::answer,
+                            )
+                        }
                     }
                 }
             }
