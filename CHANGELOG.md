@@ -7,9 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-31
+
+### Before you update
+- **Android:** uninstall the old CamCraft app once, then install this version. Releases up to `v0.2.1` used a different signing key each time, so Android refuses to update them. Later updates install normally.
+- **Update the PC and the phone together.** Older desktop versions cannot connect to this Android version over Wi-Fi.
+
 ### Added
 - **Wi-Fi pairing.** The phone now refuses unknown PCs on Wi-Fi. The first time a PC connects, both screens show a 4-digit code and you tap **Allow** on the phone; later connections are automatic. The **PCs** button in the Android app lists approved PCs and removes them. USB is unchanged. **Update the PC and the phone together:** older desktop versions cannot connect to this Android version over Wi-Fi (`docs/PROTOCOL.md` §6).
-
 - **Latency display.** The desktop header now shows the total latency from the phone's camera to the virtual camera. Hover over it to see where the time goes: camera, encoding, sending, network, decoding, and virtual camera. The color shows whether the latency added after the camera meets the target (35 ms over USB, 60 ms over Wi-Fi). The CLI prints the same numbers every second. Needs a working virtual camera and this version on both the PC and the phone; otherwise the header keeps showing the round-trip time.
 
 ### Fixed
@@ -20,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **Android: lower latency on supported Qualcomm phones.** The app now asks the H.264 encoder to use its low-latency mode. Where the encoder supports it, this can save up to one frame (about 16 ms at 60 FPS).
-- **Android releases now require a permanent signing key.** The Release workflow stops before tagging when the signing secrets are missing or invalid, and rejects a debug-signed APK. Releases up to `v0.2.1` were each signed with a different temporary debug key, so Android refuses to update between them. **Uninstall the app once before installing the next release;** later updates install normally.
+- **Android releases now require a permanent signing key.** The Release workflow stops before tagging when the signing secrets are missing or invalid, and rejects a debug-signed APK. Releases up to `v0.2.1` were each signed with a different temporary debug key, so Android refuses to update between them. **Uninstall the app once before installing this release;** later updates install normally.
 - **CI:** Pull requests now also build the minified (R8) Android release APK.
 
 ## [0.2.1] - 2026-12-18
@@ -125,7 +130,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Maintainer-controlled GitHub Release CD (manual `workflow_dispatch` or `vX.Y.Z` tag push) producing Fedora x86_64 tarballs, generic Linux x86_64 tarballs, signed/fallback Android APKs, and `SHA256SUMS.txt`.
   - Secret-configured AI PR Review Agent (`AI_API_ENDPOINT`, `AI_API_KEY`, `AI_MODEL`).
 
-[Unreleased]: https://github.com/madhasoeki/CamCraft/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/madhasoeki/CamCraft/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/madhasoeki/CamCraft/releases/tag/v0.3.0
 [0.2.1]: https://github.com/madhasoeki/CamCraft/releases/tag/v0.2.1
 [0.2.0]: https://github.com/madhasoeki/CamCraft/releases/tag/v0.2.0
 [0.1.0]: https://github.com/madhasoeki/CamCraft/releases/tag/v0.1.0
