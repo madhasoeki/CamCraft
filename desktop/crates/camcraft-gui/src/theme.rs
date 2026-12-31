@@ -762,81 +762,30 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: StudioIcon, color: 
     }
 }
 
-/// Paints the full-colour ArtCraft Studio v2 CamCraft Miter Frame emblem inside `rect`.
+/// Paints the CamCraft tarsier inside `rect`, from the same 64 px image as the window icon.
 fn paint_brand_mark(painter: &egui::Painter, rect: Rect) {
+    const SIDE: usize = 64;
+    const RGBA: &[u8; SIDE * SIDE * 4] = include_bytes!("../assets/icon-64.rgba");
+
+    let ctx = painter.ctx();
+    let id = egui::Id::unique("camcraft_brand_mark");
+    let cached = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id));
+    let texture = cached.unwrap_or_else(|| {
+        let image = egui::ColorImage::from_rgba_unmultiplied([SIDE, SIDE], RGBA);
+        let options =
+            egui::TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+        let texture = ctx.load_texture("camcraft_brand_mark", image, options);
+        ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+        texture
+    });
+
     let side = rect.width().min(rect.height());
-    let s = side / 256.0;
-    let c = rect.center();
-    let pt = |x: f32, y: f32| Pos2::new(c.x + (x - 128.0) * s, c.y + (y - 128.0) * s);
-
-    // Top-left viewfinder bracket (#F8FAFC)
-    let mut tl_corner = Vec::with_capacity(8);
-    tl_corner.push(pt(56.0, 74.0));
-    for i in 0..=6 {
-        let ang = PI + FRAC_PI_2 * (i as f32 / 6.0);
-        tl_corner.push(pt(56.0 + 36.0 * ang.cos(), 74.0 + 36.0 * ang.sin()));
-    }
-    painter.add(egui::Shape::convex_polygon(
-        tl_corner,
-        COLOR_TEXT_PRIMARY,
-        Stroke::NONE,
-    ));
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            pt(56.0, 38.0),
-            pt(202.36, 38.0),
-            pt(166.44, 74.0),
-            pt(56.0, 74.0),
-        ],
-        COLOR_TEXT_PRIMARY,
-        Stroke::NONE,
-    ));
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            pt(20.0, 74.0),
-            pt(56.0, 74.0),
-            pt(56.0, 173.0),
-            pt(20.0, 208.65),
-        ],
-        COLOR_TEXT_PRIMARY,
-        Stroke::NONE,
-    ));
-
-    // Bottom-right bridge bracket (#3B82F6)
-    let mut br_corner = Vec::with_capacity(8);
-    br_corner.push(pt(200.0, 182.0));
-    for i in 0..=6 {
-        let ang = FRAC_PI_2 * (i as f32 / 6.0);
-        br_corner.push(pt(200.0 + 36.0 * ang.cos(), 182.0 + 36.0 * ang.sin()));
-    }
-    painter.add(egui::Shape::convex_polygon(
-        br_corner,
-        COLOR_ACCENT_BLUE,
-        Stroke::NONE,
-    ));
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            pt(89.56, 182.0),
-            pt(200.0, 182.0),
-            pt(200.0, 218.0),
-            pt(53.64, 218.0),
-        ],
-        COLOR_ACCENT_BLUE,
-        Stroke::NONE,
-    ));
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            pt(200.0, 83.0),
-            pt(236.0, 47.35),
-            pt(236.0, 182.0),
-            pt(200.0, 182.0),
-        ],
-        COLOR_ACCENT_BLUE,
-        Stroke::NONE,
-    ));
-
-    // Center live emerald optical lens core (#10B981)
-    painter.circle_filled(c, 34.0 * s, COLOR_STATUS_EMERALD);
+    painter.image(
+        texture.id(),
+        Rect::from_center_size(rect.center(), Vec2::splat(side)),
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
 }
 
 fn paint_arc(

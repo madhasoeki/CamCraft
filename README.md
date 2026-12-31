@@ -54,7 +54,7 @@ CamCraft/
 │       ├── update/              # GitHub Releases update checker, SHA-256 verifier & APK installer
 │       └── ui/                  # Stateless ArtCraft Studio v2 Compose UI + OLED Battery Saver
 ├── packaging/linux/             # RPM spec, DEB builder, AppImage builder & `70-camcraft-aoa.rules`
-├── assets/branding/             # Official Miter Frame logos, app icons, banners & .desktop entry
+├── assets/branding/             # Tarsier logo, app icons, banners & .desktop entry
 ├── scripts/setup-fedora-dev.sh  # Developer-only Fedora source build & optional V4L2 setup script
 └── docs/                        # Architecture (`DESIGN.md`), Wire Spec (`PROTOCOL.md`), PRD (`PRD.md`)
 ```

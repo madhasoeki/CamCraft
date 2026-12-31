@@ -1,12 +1,1 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <title>CamCraft favicon</title>
-  <rect x="0" y="0" width="256" height="256" rx="56" fill="#0d0f14"/>
-  <g transform="translate(128 128) scale(0.70) translate(-128 -128)">
-<g id="Layer_1">
-    <path d="M16 68 C16 49.222 31.222 34 50 34 L202.2 34 L164.2 72 L68 72 C60.268 72 54 78.268 54 86 L54 170 C54 173.408 55.218 176.531 57.241 178.959 L25.075 211.125 C19.443 205.058 16 196.931 16 188 Z" fill="#f8fafc"/>
-    <path d="M198.759 77.041 L230.925 44.875 C236.557 50.942 240 59.069 240 68 L240 188 C240 206.778 224.778 222 206 222 L53.8 222 L91.8 184 L188 184 C195.732 184 202 177.732 202 170 L202 86 C202 82.592 200.782 79.469 198.759 77.041 Z" fill="#3b82f6"/>
-    <circle id="S2_lens" cx="128" cy="128" r="36" fill="#10b981"/>
-  </g>
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256"><title>CamCraft</title><defs><clipPath id="t"><rect width="256" height="256" rx="67"/></clipPath></defs><g clip-path="url(#t)"><rect width="256" height="256" fill="#62bdf2"/><g stroke="#0d0d0f" stroke-width="9" stroke-linejoin="round"><path d="M84 190C56 204 40 230 36 262L220 262C216 230 200 204 172 190ZM88 74C74 44 44 18 22 24C2 30 6 66 22 88C32 102 44 108 56 108ZM168 74C182 44 212 18 234 24C254 30 250 66 234 88C224 102 212 108 200 108Z" fill="#eeebe0"/><path d="M128 64C172 64 224 84 224 132C224 176 168 212 128 212C88 212 32 176 32 132C32 84 84 64 128 64Z" fill="#eeebe0"/></g><path d="M66 78C56 58 40 42 30 44C22 48 26 68 36 82C42 90 48 92 54 92ZM190 78C200 58 216 42 226 44C234 48 230 68 220 82C214 90 208 92 202 92Z" fill="#0d0d0f"/><circle cx="83" cy="128" r="47" fill="#0d0d0f"/><circle cx="83" cy="128" r="37" fill="#eeebe0"/><path d="M104.5 132.6L89.8 148.9L68.3 144.3L61.5 123.4L76.2 107.1L97.7 111.7Z" fill="#0d0d0f"/><circle cx="75" cy="119" r="7" fill="#eeebe0"/><circle cx="173" cy="128" r="47" fill="#0d0d0f"/><circle cx="173" cy="128" r="37" fill="#eeebe0"/><path d="M187.7 144.3L166.2 148.9L151.5 132.6L158.3 111.7L179.8 107.1L194.5 123.4Z" fill="#0d0d0f"/><circle cx="165" cy="119" r="7" fill="#eeebe0"/><path d="M117 172h22l-11 12z" fill="#0d0d0f" stroke="#0d0d0f" stroke-width="5" stroke-linejoin="round"/></g></svg>
