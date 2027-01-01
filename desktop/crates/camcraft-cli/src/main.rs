@@ -633,7 +633,7 @@ async fn run_connect(args: ConnectArgs) -> Result<()> {
 
     if let Ok(Err(ClientError::UsbAoa(UsbAoaError::PermissionDenied(path)))) = client_result {
         eprintln!(
-            "USB permission denied on '{}'. Install `packaging/linux/70-camcraft-aoa.rules` into /etc/udev/rules.d/ or click 'Grant USB Access' in `camcraft-gui`.",
+            "USB permission denied on '{}'. Install `packaging/linux/70-camcraft-aoa.rules` into /etc/udev/rules.d/ or choose 'Allow USB access' in `camcraft-gui`.",
             path.display()
         );
     }

@@ -184,7 +184,7 @@ jobs:
           cp assets/branding/linux/org.artcraft.camcraft.desktop "$PKG_DIR/"
           cp assets/branding/svg/camcraft-symbol-app-icon.svg "$PKG_DIR/org.artcraft.camcraft.svg"
           cp assets/branding/png/camcraft-app-icon-256.png "$PKG_DIR/org.artcraft.camcraft.png"
-          cp README.md LICENSE-MIT LICENSE-APACHE "$PKG_DIR/"
+          cp README.md LICENSE-MIT LICENSE-APACHE desktop/crates/camcraft-gui/assets/fonts/OFL-Inter.txt "$PKG_DIR/"
           chmod +x "$PKG_DIR/camcraft-gui" "$PKG_DIR/camcraft-cli" "$PKG_DIR/setup-fedora-dev.sh"
           tar -C dist -czf "dist/camcraft-desktop-fedora-x86_64.tar.gz" "camcraft-desktop-fedora-x86_64"
 
@@ -312,7 +312,7 @@ jobs:
           cp assets/branding/linux/org.artcraft.camcraft.desktop "$PKG_DIR/"
           cp assets/branding/svg/camcraft-symbol-app-icon.svg "$PKG_DIR/org.artcraft.camcraft.svg"
           cp assets/branding/png/camcraft-app-icon-256.png "$PKG_DIR/org.artcraft.camcraft.png"
-          cp README.md LICENSE-MIT LICENSE-APACHE "$PKG_DIR/"
+          cp README.md LICENSE-MIT LICENSE-APACHE desktop/crates/camcraft-gui/assets/fonts/OFL-Inter.txt "$PKG_DIR/"
           chmod +x "$PKG_DIR/camcraft-gui" "$PKG_DIR/camcraft-cli"
           env -u LD_LIBRARY_PATH "$PKG_DIR/camcraft-cli" status
           tar -C dist -czf "dist/camcraft-desktop-linux-x86_64.tar.gz" "camcraft-desktop-linux-x86_64"

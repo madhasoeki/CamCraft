@@ -105,7 +105,7 @@ Dokumen ini menjabarkan arsitektur internal **CamCraft** (CamCraft Studio v2), p
 3. **`crates/camcraft-cli`:**
    - Binary ringan berbasis `clap` untuk menjalankan CamCraft dari terminal (`camcraft-cli connect --usb` menggunakan USB AOA + `--vcam-backend auto` secara default; `--adb` untuk fallback ADB forward; `--vcam-backend <auto|pipewire|v4l2>` untuk memilih sink virtual camera; serta `camcraft-cli update` yang menangani pembaruan in-place maupun paket `.rpm`/`.deb`).
 4. **`crates/camcraft-gui`:**
-   - Aplikasi desktop native berbasis `eframe` / `egui` yang dipecah bersih menjadi `main.rs` (*entry point* & *shortcut* keyboard), `session.rs` (*background session manager*), `theme.rs` (*ArtCraft Studio v2 Design System* & ikon vektor `egui::Painter`), dan `panels.rs` (*telemetry strip*, *preview canvas*, *smart updater banner*, dan *tabbed inspector*).
+   - Aplikasi desktop native berbasis `eframe` / `egui` yang dipecah bersih menjadi `main.rs` (*entry point* & *shortcut* keyboard), `session.rs` (*background session manager*), `theme.rs` (warna, font, ikon vektor, dan widget bersama), serta `panels/` (bilah atas, bilah status, layar sambungan, layar pengaturan, panggung video, dan inspector).
 
 ### 3.2 Optimasi Performa & Sumber Daya Rendah ("Laptop Kentang")
 
@@ -138,6 +138,8 @@ Untuk memenuhi target penggunaan CPU dan memori yang sangat ringan pada laptop s
 ## 4. Desain Antarmuka Pengguna (UI/UX Guidelines — ArtCraft Studio v2 Design System)
 
 ### 4.1 Prinsip Visual, Token Warna & Tipografi
+
+> Token dan aturan di bagian ini berlaku untuk Android. Desktop memakai token di §4.3.
 
 - **Estetika Dark Mode OLED + Dense Studio Dashboard:** Kanvas gelap mendalam berpresisi tinggi ala perangkat lunak *broadcast/studio* dengan pembatas kartu tipis `1px` (*crisp hairline*), pemisahan peran antara panggung video dan panel kontrol, serta kepadatan informasi tanpa *clutter* maupun scroll vertikal tak berujung.
 - **Color Tokens (Terverifikasi kontras `>= 4.5:1` WCAG AA):**
@@ -183,17 +185,30 @@ Untuk memenuhi target penggunaan CPU dan memori yang sangat ringan pada laptop s
    - Menampilkan info minimalis (status stream, resolusi/FPS, dan **`batterySummary`** baterai & suhu) yang bergeser antar 8 *waypoint* setiap 30 detik untuk mencegah *burn-in*; ketuk dua kali (*double-tap*) untuk membuka kembali layar kontrol.
    - Menghormati pengaturan aksesibilitas **Reduced Motion** (`Settings.Global.ANIMATOR_DURATION_SCALE == 0f`) dengan memindahkan posisi teks secara instan (*snap*) tanpa interpolasi animasi.
 
-### 4.3 Spesifikasi UI Aplikasi Desktop Linux (`desktop/crates/camcraft-gui/`)
+### 4.3 Spesifikasi UI Aplikasi Desktop (`desktop/crates/camcraft-gui/`)
 
-1. **Top Studio Telemetry Strip & Smart Updater Banner:**
-   - Menampilkan wordmark `CamCraft` + lencana `STUDIO`, pill status koneksi + nama perangkat Android, telemetri monospace tabular (**`WxH • FPS`**, **`Mbps`**, **`Decode ms`** berkode warna *emerald* `< 8 ms` / *amber* `8–15 ms` / *rose* `> 15 ms`, dan **`Latency ms`** total, berkode warna menurut latensi tambahan di luar kamera: *emerald* sampai target PRD (35 ms USB / 60 ms Wi-Fi), *amber* sampai dua kali target, lalu *rose*; tooltip-nya merinci waktu per tahap dan RTT. Tahap yang tidak bisa dipastikan ditulis `unknown`, dan tanpa waktu kamera warnanya netral. Jika HP tidak melaporkan waktunya atau kamera virtual tidak aktif, **`RTT ms`** ditampilkan sebagai gantinya), badge **`VCam`** aktual (`PipeWire Active` vs `/dev/video10 Active`), badge **`VMic`**, serta pill interaktif satu-klik untuk memilih **Laptop Performance Profile / Preview Quality** (`Eco` / `Balanced` / `Crisp` / `Preview Off`).
-   - Banner pembaruan menampilkan *progress* unduhan, tombol **Restart Now** untuk AppImage/portable yang diganti di tempat, atau panel **Package Ready** (`UpdateUiState::PackageDownloaded`) lengkap dengan perintah instalasi `dnf`/`apt` dan tombol **Copy Command** tanpa memaksa restart sebelum paket terpasang.
-2. **Left 70% Cinema Preview Canvas:**
-   - Area panggung `#080A0E` dengan bingkai `1px` `#252B37` yang merender frame GPU preview, pill `LIVE` di sudut kiri atas, toggle kisi *Rule-of-Thirds*, dan bilah aksi cepat mengambang di kanan bawah.
-   - **Empty-State & Auto-Pause:** Ketika belum terhubung, menampilkan kartu **2-Step Quick-Start Guide** (*Step 1: Open CamCraft on phone; Step 2: Plug in USB & tap Allow, or pick Wi-Fi*) dengan tombol cepat **Connect via USB (Plug & Play)**; ketika preview dijeda (*Pause Preview* / mode `Eco`) menampilkan kartu ringkas dengan metrik aktif dan status backend aktual (`PipeWire Active` vs `/dev/video10 Active`); ketika jendela diminimalkan, preview terjeda otomatis (*auto-pause*).
-   - **Keyboard Shortcuts** (aktif saat fokus tidak berada di input teks): **`M`** (Mute/Unmute Mic), **`P`** (Pause/Resume Preview), **`H`** (Mirror Horizontal), dan **`R`** (Rotate +90°).
-3. **Right 30% Tabbed Inspector (`Connect` | `Camera` | `Audio`):**
-   - Menggunakan navigasi tab tersegmen agar seluruh kontrol mudah dijangkau dalam satu pandangan tanpa *endless scrolling*:
-     - **`Connect`:** Pemilih mode USB **`Direct USB (No Debugging)`** (default `DirectAoa`) vs **`Legacy ADB`**, CTA utama **`Connect via USB (Plug & Play)`** (atau `Connect via USB (ADB)` saat mode ADB), panel bersyarat **`Grant USB Access`** (`install_udev_rules_via_pkexec()`) saat izin USB ditolak atau aturan udev belum terpasang (mis. AppImage), daftar perangkat mDNS Wi-Fi dengan tombol `Refresh` dan koneksi 1-klik, input manual `IP:Port` (mendukung tombol `Enter`), pemilih backend Virtual Camera **`Auto (PipeWire)` | `PipeWire` | `Legacy V4L2`** (default `Auto`), input path `/dev/video10` & tombol **`Enable Legacy V4L2 (Polkit)`** (`enable_v4l2loopback_via_pkexec()`) yang hanya tampil saat `Legacy V4L2` dipilih atau PipeWire tidak tersedia, checkbox `Auto-Reconnect on Drop (2s)`, pemilih **Laptop Performance Profile**, dan kartu **App Version & Updates**.
-     - **`Camera`:** Pemilih Lensa, dropdown Resolusi berdasarkan kapabilitas kamera aktif (fallback 720p/1080p/4K), toggle segmen `30 / 60 FPS`, slider Bitrate + chip cepat (`6M` / `12M` / `20M`), tombol `Apply Stream Settings` (disorot saat ada perubahan tertunda), serta *Live Adjustments* (*debounce* 50 ms tanpa restart pipeline: slider Zoom + chip `1x`/`2x`/`3x`, slider Exposure EV + `Reset 0.0`, toggle `Autofocus`, `Torch`, `Mirror Horizontal`, dan segmen Rotasi `0°`/`90°`/`180°`/`270°`).
-     - **`Audio`:** Status dan nama *PipeWire Virtual Mic* (`"CamCraft Virtual Mic"`), toggle `Enable Audio Forwarding`, tombol `Mute / Unmute Mic (M)`, serta **Segmented LED dBFS VU Meter** (`-60` hingga `0 dB`) lengkap dengan *peak hold* dan penanda *clipping*.
+**Prinsip:** bidang datar berwarna netral yang dipisahkan garis tipis, satu warna aksen, dan satu tugas per layar. Pengaturan yang jarang dipakai ada di layar *Settings*. Paling banyak satu tombol utama (*Primary*) per layar.
+
+| Token (`theme.rs`) | Hex | Penggunaan |
+| :--- | :--- | :--- |
+| `COLOR_STAGE` | `#121213` | Latar video dan layar terpusat |
+| `COLOR_PANEL` | `#232325` | Bilah atas, bilah status, inspector |
+| `COLOR_FIELD` | `#19191B` | Pilihan, input teks, pengukur suara |
+| `COLOR_CONTROL` | `#38383D` | Tombol sekunder, rel slider |
+| `COLOR_DIVIDER` | `#303034` | Garis pemisah `1px` |
+| `COLOR_TEXT` / `COLOR_TEXT_SECONDARY` | `#ECECEE` / `#A8A8AF` | Teks utama / penjelasan |
+| `COLOR_ACCENT` | `#62BDF2` | Tombol utama, slider, sakelar, tab terpilih |
+| `COLOR_LIVE` / `COLOR_WARNING` / `COLOR_DANGER` | `#3ECF8E` / `#F2B84B` / `#FF9D94` | Status, selalu bersama teks |
+
+Semua pasangan teks dan latar memenuhi kontras `>= 4.5:1` (diuji di `theme.rs`). Font: **Inter** Regular dan SemiBold, disertakan di `assets/fonts/`. Jarak mengikuti kelipatan `4px`; radius `6`, `10`, dan `12`.
+
+1. **Bilah atas (48px):** logo, lalu nama HP dan jenis koneksinya saat tersambung, tombol *Settings*, dan *Disconnect* (*Stop trying* saat menyambung ulang). Di bawahnya muncul baris pesan: masalah terakhir (bisa ditutup) dan pembaruan (*Update*, *Restart*, atau *Copy command* untuk paket `.rpm`/`.deb`).
+2. **Bilah status (32px):** saat tersambung berisi resolusi dan FPS, Mbps, dan **Latency** total, lalu status kamera virtual dan mikrofon. Warna Latency mengikuti latensi tambahan di luar kamera: hijau sampai target PRD (35 ms USB / 60 ms Wi-Fi), kuning sampai dua kali target, lalu merah. *Tooltip*-nya merinci waktu per tahap dan RTT. Tahap yang tidak bisa dipastikan ditulis `unknown`, dan tanpa waktu kamera warnanya netral. Jika latensi total tidak tersedia, *Round trip* ditampilkan sebagai gantinya. Angka memakai kolom selebar nilai terbesarnya supaya tidak bergeser.
+3. **Layar sambungan** (belum tersambung): satu baris untuk kabel USB dan satu baris untuk tiap HP di Wi-Fi, masing-masing dengan tombol *Connect*, lalu *Search again* dan *Enter address*. *Allow USB access* (`install_udev_rules_via_pkexec()`) hanya muncul saat izin USB ditolak atau aturan udev belum terpasang.
+4. **Layar menunggu:** dari *Connect* sampai HP mengirim `ControlHello`. Saat pairing, layar ini menampilkan kode 4 digit untuk dicocokkan dengan HP. Selalu ada tombol *Cancel*.
+5. **Layar video:** video sebesar mungkin, dengan enam aksi cepat di bawahnya sehingga tidak menutupi gambar: mikrofon, cermin, putar, senter, kisi, dan jeda preview. Saat koneksi putus, panggung menjelaskan sebabnya. Preview terjeda otomatis ketika jendela diminimalkan.
+   - **Pintasan** (saat fokus tidak di input teks): **`M`** mute, **`P`** jeda preview, **`H`** cermin, **`R`** putar +90°.
+6. **Inspector (280–420px)** dengan dua tab:
+   - **`Camera`:** lensa, resolusi, dan FPS yang didukung kamera aktif, serta bitrate. Perubahan dikirim sebagai `ConfigureStream` setelah nilainya diam 300 ms dan tombol tetikus dilepas, karena setiap perubahan memulai ulang kamera; bila HP menolak, nilai yang dipakai HP ditampilkan lagi. Zoom, exposure, fokus, senter, cermin, dan rotasi dikirim dengan *debounce* 50 ms tanpa memulai ulang kamera. Angka slider bisa diklik untuk mengetik nilai.
+   - **`Audio`:** pakai mikrofon HP, mute, pengukur level (`-60` hingga `0 dB`) dengan *peak hold* dan penanda *clipping*, jumlah kanal, format, dan bitrate Opus.
+7. **Layar Settings:** mode USB (*Direct USB* / *ADB*), sambung ulang otomatis, output kamera virtual (`Automatic` / `PipeWire` / `V4L2`; di Windows `Automatic` / `CamCraft` / `OBS`) beserta pemasangannya, output mikrofon (Windows), kualitas preview (`Eco` / `Balanced` / `Crisp`), pembaruan, daftar pintasan, dan lisensi font. Pengaturan koneksi dan perangkat virtual terkunci selama HP tersambung.

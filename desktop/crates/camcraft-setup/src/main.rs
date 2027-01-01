@@ -35,6 +35,7 @@ mod win {
         "camcraft-cli.exe",
         "camcraft_vcam_dshow.dll",
         "camcraft.ico",
+        "OFL-Inter.txt",
     ];
     const SIBLING_BINARIES: &[&str] = &[
         "camcraft-gui.exe",
@@ -42,6 +43,9 @@ mod win {
         "camcraft_vcam_dshow.dll",
     ];
     const EMBEDDED_APP_ICO: &[u8] = include_bytes!("../../../../packaging/windows/camcraft.ico");
+    /// License of the font inside the GUI. It has to come with every copy of the app.
+    const EMBEDDED_FONT_LICENSE: &[u8] =
+        include_bytes!("../../camcraft-gui/assets/fonts/OFL-Inter.txt");
 
     fn setup_window_icon() -> std::sync::Arc<egui::IconData> {
         std::sync::Arc::new(egui::IconData {
@@ -527,6 +531,10 @@ mod win {
                     Ok(())
                 })?;
             }
+            write_with_backup(&dest_dir.join("OFL-Inter.txt"), |out| {
+                out.write_all(EMBEDDED_FONT_LICENSE)?;
+                Ok(())
+            })?;
 
             if !paths_refer_to_same_file(sfx_path, stub_dest) {
                 write_with_backup(stub_dest, |out| {
@@ -985,6 +993,10 @@ mod win {
             assert_eq!(
                 fs::read(install_dir.join("camcraft.ico")).unwrap(),
                 EMBEDDED_APP_ICO
+            );
+            assert_eq!(
+                fs::read(install_dir.join("OFL-Inter.txt")).unwrap(),
+                EMBEDDED_FONT_LICENSE
             );
 
             let _ = fs::remove_dir_all(&root);

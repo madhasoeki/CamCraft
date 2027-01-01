@@ -333,7 +333,7 @@ impl VirtualCameraSink for CamCraftDirectShowSink {
         if !is_camcraft_dshow_registered() {
             return Err(VcamError::DeviceOpen {
                 path: self.device_path.clone(),
-                details: "CamCraft Virtual Camera filter is not registered yet. Click 'Register CamCraft Virtual Camera' in the Connect tab (or run register-vcam.bat as Administrator).".to_owned(),
+                details: "CamCraft Virtual Camera filter is not registered yet. Install it in Settings (or run register-vcam.bat as Administrator).".to_owned(),
             });
         }
 

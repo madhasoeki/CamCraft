@@ -42,6 +42,7 @@ Source: "{#SourceDir}\camcraft-gui.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\camcraft-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\camcraft_vcam_dshow.dll"; DestDir: "{app}"; Flags: ignoreversion regserver 64bit restartreplace uninsrestartdelete
 Source: "camcraft.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\desktop\crates\camcraft-gui\assets\fonts\OFL-Inter.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\CamCraft"; Filename: "{app}\camcraft-gui.exe"; IconFilename: "{app}\camcraft.ico"

@@ -50,6 +50,9 @@ const AUDIO_METER_REPAINT_MIN_INTERVAL: Duration = Duration::from_millis(66);
 const CLIENT_TASK_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const CLIENT_TASK_ABORT_WAIT: Duration = Duration::from_millis(250);
 
+/// Reason in [`GuiUpdate::Disconnected`] when the user chose to disconnect.
+pub const USER_DISCONNECT_REASON: &str = "Disconnected by user";
+
 /// USB transport method selected in the desktop GUI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum UsbTransportMode {
@@ -68,8 +71,8 @@ impl UsbTransportMode {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::DirectAoa => "Direct USB (No Debugging)",
-            Self::LegacyAdb => "Legacy ADB",
+            Self::DirectAoa => "Direct USB",
+            Self::LegacyAdb => "ADB",
         }
     }
 }
@@ -83,12 +86,12 @@ pub enum ConnectionMode {
 }
 
 impl ConnectionMode {
+    /// Text that follows "Connected" or a phone's name.
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub const fn phrase(self) -> &'static str {
         match self {
-            Self::UsbAoa => "USB",
-            Self::UsbAdb => "USB ADB",
-            Self::Wifi => "Wi-Fi",
+            Self::UsbAoa | Self::UsbAdb => "by USB",
+            Self::Wifi => "over Wi-Fi",
         }
     }
 }
@@ -137,9 +140,11 @@ impl PerformanceProfile {
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
-            Self::Eco => "480p • ~15 FPS preview (lowest CPU/GPU)",
-            Self::Balanced => "640p • ~24 FPS preview (balanced)",
-            Self::Crisp => "960p • ~30 FPS preview (sharpest)",
+            Self::Eco => "Uses the least power. The virtual camera always gets full quality.",
+            Self::Balanced => {
+                "A clear preview for most laptops. The virtual camera always gets full quality."
+            }
+            Self::Crisp => "The sharpest preview. The virtual camera always gets full quality.",
         }
     }
 }
@@ -216,10 +221,7 @@ pub enum GuiCommand {
 /// Status updates sent from the background session worker to the UI thread.
 #[derive(Debug, Clone)]
 pub enum GuiUpdate {
-    Connecting {
-        mode: ConnectionMode,
-        endpoint: String,
-    },
+    Connecting(ConnectionMode),
     Connected(ConnectionMode),
     /// The phone is asking its user to approve this PC.
     PairingCode {
@@ -228,7 +230,6 @@ pub enum GuiUpdate {
     },
     Reconnecting {
         mode: ConnectionMode,
-        endpoint: String,
         attempt: u32,
         reason: String,
     },
@@ -277,7 +278,7 @@ pub enum GuiUpdate {
         udev_rules_installed: bool,
         message: String,
     },
-    UsbPermissionDenied(String),
+    UsbPermissionDenied,
     UpdateState(UpdateUiState),
     Disconnected(String),
     Error(String),
@@ -659,10 +660,7 @@ async fn run_session_supervisor(
                         match transport {
                             UsbTransportMode::DirectAoa => {
                                 let endpoint = "USB AOA (Plug & Play)".to_owned();
-                                emit(&update_tx, &ctx, GuiUpdate::Connecting {
-                                    mode: ConnectionMode::UsbAoa,
-                                    endpoint: endpoint.clone(),
-                                });
+                                emit(&update_tx, &ctx, GuiUpdate::Connecting(ConnectionMode::UsbAoa));
                                 active = start_connection(
                                     ConnectionMode::UsbAoa,
                                     endpoint,
@@ -677,10 +675,7 @@ async fn run_session_supervisor(
                             }
                             UsbTransportMode::LegacyAdb => {
                                 let endpoint = format!("127.0.0.1:{port}");
-                                emit(&update_tx, &ctx, GuiUpdate::Connecting {
-                                    mode: ConnectionMode::UsbAdb,
-                                    endpoint: endpoint.clone(),
-                                });
+                                emit(&update_tx, &ctx, GuiUpdate::Connecting(ConnectionMode::UsbAdb));
 
                                 let fwd_res = tokio::task::spawn_blocking(move || {
                                     adb::setup_adb_forward(None, port, port)
@@ -725,10 +720,7 @@ async fn run_session_supervisor(
                             s.set_active_queries_paused(false);
                         }
                         let normalized = normalize_endpoint(&endpoint);
-                        emit(&update_tx, &ctx, GuiUpdate::Connecting {
-                            mode: ConnectionMode::Wifi,
-                            endpoint: normalized.clone(),
-                        });
+                        emit(&update_tx, &ctx, GuiUpdate::Connecting(ConnectionMode::Wifi));
                         let conn_id = alloc_conn_id(&mut next_conn_id);
                         let channels = SessionChannels {
                             conn_id,
@@ -814,7 +806,7 @@ async fn run_session_supervisor(
                                     Ok((Ok(()), installed)) => (
                                         true,
                                         installed,
-                                        "USB access rules installed. Plug & Play USB is ready."
+                                        "CamCraft can use the USB cable now."
                                             .to_owned(),
                                     ),
                                     Ok((Err(e), installed)) => (false, installed, e.to_string()),
@@ -941,7 +933,7 @@ async fn run_session_supervisor(
                     GuiCommand::Disconnect => {
                         if let Some(conn) = active.take() {
                             conn.stop().await;
-                            emit(&update_tx, &ctx, GuiUpdate::Disconnected("Disconnected by user".to_owned()));
+                            emit(&update_tx, &ctx, GuiUpdate::Disconnected(USER_DISCONNECT_REASON.to_owned()));
                         }
                         if let Some(ref s) = scanner {
                             s.set_active_queries_paused(false);
@@ -1496,7 +1488,6 @@ async fn start_connection(
         };
 
         let event_shutdown = shutdown_c.clone();
-        let event_endpoint = endpoint_c.clone();
         let event_loop = async move {
             let mut disconnected_emitted = false;
             let mut last_audio_repaint: Option<Instant> = None;
@@ -1561,18 +1552,13 @@ async fn start_connection(
                         }
                         let formatted_reason = format_disconnect_reason(&reason);
                         if is_usb_permission_denied_reason(&reason) {
-                            emit(
-                                &update_tx_c,
-                                &ctx_c,
-                                GuiUpdate::UsbPermissionDenied(formatted_reason.clone()),
-                            );
+                            emit(&update_tx_c, &ctx_c, GuiUpdate::UsbPermissionDenied);
                         }
                         emit(
                             &update_tx_c,
                             &ctx_c,
                             GuiUpdate::Reconnecting {
                                 mode,
-                                endpoint: event_endpoint.clone(),
                                 attempt,
                                 reason: formatted_reason,
                             },
@@ -1653,11 +1639,7 @@ async fn start_connection(
                         disconnected_emitted = true;
                         let formatted_reason = format_disconnect_reason(&reason);
                         if is_usb_permission_denied_reason(&reason) {
-                            emit(
-                                &update_tx_c,
-                                &ctx_c,
-                                GuiUpdate::UsbPermissionDenied(formatted_reason.clone()),
-                            );
+                            emit(&update_tx_c, &ctx_c, GuiUpdate::UsbPermissionDenied);
                         }
                         emit(
                             &update_tx_c,
@@ -1682,11 +1664,7 @@ async fn start_connection(
                 error!(error = %e, "Client network loop exited with error");
                 let formatted = format_client_error(&e);
                 if matches!(e, ClientError::UsbAoa(UsbAoaError::PermissionDenied(_))) {
-                    emit(
-                        &update_tx_c,
-                        &ctx_c,
-                        GuiUpdate::UsbPermissionDenied(formatted.clone()),
-                    );
+                    emit(&update_tx_c, &ctx_c, GuiUpdate::UsbPermissionDenied);
                 }
                 if !disconnected_emitted {
                     emit(&update_tx_c, &ctx_c, GuiUpdate::Error(formatted));
@@ -1736,37 +1714,41 @@ fn normalize_endpoint(raw: &str) -> String {
     }
 }
 
+const MSG_NOT_STARTED: &str = "The phone was found, but CamCraft is not started on it. Open CamCraft on the phone and tap Start.";
+const MSG_NO_ROUTE: &str = "The phone cannot be reached. Connect the phone and this PC to the same Wi-Fi, and check the address.";
+const MSG_USB_DENIED: &str =
+    "Linux did not let CamCraft open the phone. Choose Allow USB access, then connect again.";
+const MSG_NO_USB_PHONE: &str =
+    "No phone was found on USB. Plug in the phone, unlock it, and open CamCraft.";
+
 fn format_client_error(err: &ClientError) -> String {
     match err {
         ClientError::Io(io_err) => {
             if io_err.kind() == std::io::ErrorKind::ConnectionRefused {
-                return "Phone reached, but CamCraft Server is not running (tap 'Start Server' on Android)".to_owned();
+                return MSG_NOT_STARTED.to_owned();
             }
             if io_err.raw_os_error() == Some(113) {
-                return "No route to phone — check phone Wi-Fi IP, same SSID, or router AP Isolation"
-                    .to_owned();
+                return MSG_NO_ROUTE.to_owned();
             }
         }
         ClientError::HeartbeatTimeout(dur) => {
             return format!(
-                "Heartbeat timed out after {:.1}s — phone unreachable or app suspended",
+                "The phone did not answer for {:.0} seconds.",
                 dur.as_secs_f64()
             );
         }
         ClientError::Pairing(pairing_err) => return pairing_err.to_string(),
         ClientError::ConnectionClosed => {
-            return "Connection closed by Android sender".to_owned();
+            return "The phone closed the connection.".to_owned();
         }
         ClientError::UsbAoa(UsbAoaError::PermissionDenied(_)) => {
-            return "USB permission denied — click 'Grant USB Access' in the Connect tab"
-                .to_owned();
+            return MSG_USB_DENIED.to_owned();
         }
         ClientError::UsbAoa(UsbAoaError::NoDeviceFound) => {
-            return "No Android phone detected on USB — plug in your phone, unlock it, and open CamCraft"
-                .to_owned();
+            return MSG_NO_USB_PHONE.to_owned();
         }
         ClientError::UsbAoa(UsbAoaError::ReenumerationTimeout(_)) => {
-            return "Phone entered USB accessory mode but timed out — tap Allow on the phone prompt and retry"
+            return "The phone did not confirm the USB connection. Connect again and tap Allow on the phone."
                 .to_owned();
         }
         ClientError::UsbAoa(aoa_err @ UsbAoaError::PhoneSilent) => return aoa_err.to_string(),
@@ -1786,17 +1768,15 @@ fn format_disconnect_reason(reason: &str) -> String {
         // Already user-facing; it may quote a lower-level reason that matches a rule below.
         reason.to_owned()
     } else if is_usb_permission_denied_reason(reason) {
-        "USB permission denied — click 'Grant USB Access' in the Connect tab".to_owned()
+        MSG_USB_DENIED.to_owned()
     } else if lower.contains("no aoa-capable android device found") {
-        "No Android phone detected on USB — plug in your phone, unlock it, and open CamCraft"
-            .to_owned()
+        MSG_NO_USB_PHONE.to_owned()
     } else if lower.contains("connection refused") || lower.contains("os error 111") {
-        "Phone reached, but CamCraft Server is not running (tap 'Start Server' on Android)"
-            .to_owned()
+        MSG_NOT_STARTED.to_owned()
     } else if lower.contains("no route to host") || lower.contains("os error 113") {
-        "No route to phone — check phone Wi-Fi IP, same SSID, or router AP Isolation".to_owned()
+        MSG_NO_ROUTE.to_owned()
     } else if lower.contains("timed out") {
-        "Connection timed out — waiting for phone to respond".to_owned()
+        "The phone did not answer in time.".to_owned()
     } else {
         reason.to_owned()
     }
@@ -2058,14 +2038,11 @@ mod tests {
             UsbTransportMode::LegacyAdb
         };
         assert_eq!(UsbTransportMode::default(), expected_default);
-        assert_eq!(
-            UsbTransportMode::DirectAoa.label(),
-            "Direct USB (No Debugging)"
-        );
-        assert_eq!(UsbTransportMode::LegacyAdb.label(), "Legacy ADB");
-        assert_eq!(ConnectionMode::UsbAoa.label(), "USB");
-        assert_eq!(ConnectionMode::UsbAdb.label(), "USB ADB");
-        assert_eq!(ConnectionMode::Wifi.label(), "Wi-Fi");
+        assert_eq!(UsbTransportMode::DirectAoa.label(), "Direct USB");
+        assert_eq!(UsbTransportMode::LegacyAdb.label(), "ADB");
+        assert_eq!(ConnectionMode::UsbAoa.phrase(), "by USB");
+        assert_eq!(ConnectionMode::UsbAdb.phrase(), "by USB");
+        assert_eq!(ConnectionMode::Wifi.phrase(), "over Wi-Fi");
     }
 
     #[test]
@@ -2131,7 +2108,7 @@ mod tests {
             "/dev/bus/usb/001/002",
         )));
         let msg = format_client_error(&err);
-        assert!(msg.contains("Grant USB Access"));
+        assert!(msg.contains("Allow USB access"));
         assert!(is_usb_permission_denied_reason(&err.to_string()));
         assert!(!is_usb_permission_denied_reason("connection refused"));
     }
