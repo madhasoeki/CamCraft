@@ -1070,7 +1070,7 @@ fn sample_position(i: usize, src_len: usize, dst_len: usize) -> (usize, usize, u
 
 /// Scales 8-bit planes with bilinear filtering, reusing its buffers between frames.
 #[derive(Default)]
-struct PlaneScaler {
+pub(super) struct PlaneScaler {
     columns: Vec<(usize, usize, u32)>,
     /// Two source rows scaled to the output width, and which source rows they are.
     rows: [Vec<u16>; 2],
@@ -1140,7 +1140,7 @@ impl PlaneScaler {
 
 /// Fits a `YUV420P` frame into `dst_size`, keeping its aspect ratio and filling the rest with
 /// black. Returns `false` if a size is not positive and even or `src` has the wrong length.
-fn fit_yuv420p(
+pub(super) fn fit_yuv420p(
     scaler: &mut PlaneScaler,
     src: &[u8],
     src_size: (u32, u32),
