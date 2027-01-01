@@ -1002,6 +1002,28 @@ struct SharedState {
     latest_frame: Mutex<LatestFrame>,
 }
 
+impl SharedState {
+    fn negotiated_size(&self) -> (u32, u32) {
+        (
+            self.negotiated_width.load(Ordering::Acquire),
+            self.negotiated_height.load(Ordering::Acquire),
+        )
+    }
+
+    /// Asks PipeWire to run `on_process`, which sends the latest frame.
+    ///
+    /// # Safety
+    /// `stream` must be this state's live stream, with the thread loop lock held or from inside
+    /// a thread-loop callback.
+    unsafe fn trigger_process(&self, stream: *mut PwStream) {
+        // SAFETY: The caller guarantees a live stream and exclusive access to the thread loop.
+        let rc = unsafe { (self.api.pw_stream_trigger_process)(stream) };
+        if rc < 0 {
+            debug!(rc, "pw_stream_trigger_process failed");
+        }
+    }
+}
+
 /// Lists the sizes to offer for `video`-sized frames, best first.
 ///
 /// Apps such as OBS accept only the size they first connected with. Without that size in the
@@ -1312,6 +1334,16 @@ unsafe extern "C" fn on_state_changed(
     } else {
         debug!(state, "PipeWire virtual camera stream state changed");
     }
+
+    if state == PW_STREAM_STATE_STREAMING {
+        let stream = shared.stream.load(Ordering::Acquire);
+        if !stream.is_null() {
+            // A size change can pause the stream. Send the frame that arrived in the meantime, as
+            // the next one may take a while.
+            // SAFETY: `stream` is live and this callback runs inside PipeWire's thread loop.
+            unsafe { shared.trigger_process(stream) };
+        }
+    }
 }
 
 unsafe extern "C" fn on_param_changed(data: *mut c_void, id: u32, param: *const SpaPod) {
@@ -1425,6 +1457,9 @@ pub struct PipeWireCameraSink {
     configured_width: u32,
     configured_height: u32,
     enum_format_pods: [SpaPodBuilder; MAX_ENUM_FORMATS],
+    /// Size last negotiated with an app. It outlives the stream, because apps such as OBS accept
+    /// only this size when they reconnect.
+    receiver_size: (u32, u32),
     standby_scratch: Vec<u8>,
     /// Earliest time and next delay for reopening a failed stream; `None` while it works.
     reopen: Option<(Instant, Duration)>,
@@ -1445,6 +1480,7 @@ impl PipeWireCameraSink {
             configured_width: 0,
             configured_height: 0,
             enum_format_pods: std::array::from_fn(|_| SpaPodBuilder::with_capacity_words(24)),
+            receiver_size: (DEFAULT_WIDTH, DEFAULT_HEIGHT),
             standby_scratch: Vec::new(),
             reopen: None,
         }
@@ -1595,12 +1631,8 @@ impl PipeWireCameraSink {
         }
 
         if dims_changed {
-            let in_use = (
-                shared.negotiated_width.load(Ordering::Acquire),
-                shared.negotiated_height.load(Ordering::Acquire),
-            );
             let (mut param_ptrs, param_count) =
-                self.build_enum_format_ptrs((width, height), in_use);
+                self.build_enum_format_ptrs((width, height), shared.negotiated_size());
             // SAFETY: `stream` is valid, loop lock is held by `_lock`, and `param_ptrs` point to
             // 8-byte aligned `EnumFormat` SPA pods alive for the duration of this call.
             let rc = unsafe {
@@ -1618,13 +1650,11 @@ impl PipeWireCameraSink {
             self.configured_height = height;
         }
 
-        if !dims_changed && shared.state.load(Ordering::Acquire) == PW_STREAM_STATE_STREAMING {
+        // If a size change pauses the stream, `on_state_changed` sends the frame afterwards.
+        if shared.state.load(Ordering::Acquire) == PW_STREAM_STATE_STREAMING {
             // SAFETY: `stream` is valid and loop lock is held; trigger graph processing so
             // `on_process` dequeues and queues the latest frame cleanly without double-dequeueing.
-            let rc = unsafe { (shared.api.pw_stream_trigger_process)(stream) };
-            if rc < 0 {
-                debug!(rc, "pw_stream_trigger_process returned non-zero");
-            }
+            unsafe { shared.trigger_process(stream) };
         }
 
         Ok(())
@@ -1670,7 +1700,7 @@ impl PipeWireCameraSink {
         unsafe {
             (api.pw_thread_loop_stop)(thread_loop.as_ptr());
             (api.pw_thread_loop_destroy)(thread_loop.as_ptr());
-            drop(Box::from_raw(shared_ptr));
+            self.receiver_size = Box::from_raw(shared_ptr).negotiated_size();
         }
 
         info!(
@@ -1795,8 +1825,8 @@ impl VirtualCameraSink for PipeWireCameraSink {
             api: Arc::clone(&api),
             stream: AtomicPtr::new(ptr::null_mut()),
             state: AtomicI32::new(PW_STREAM_STATE_UNCONNECTED),
-            negotiated_width: AtomicU32::new(DEFAULT_WIDTH),
-            negotiated_height: AtomicU32::new(DEFAULT_HEIGHT),
+            negotiated_width: AtomicU32::new(self.receiver_size.0),
+            negotiated_height: AtomicU32::new(self.receiver_size.1),
             negotiated_format: AtomicU32::new(SPA_VIDEO_FORMAT_YUY2),
             latest_frame: Mutex::new(LatestFrame {
                 width: DEFAULT_WIDTH,
@@ -1837,8 +1867,8 @@ impl VirtualCameraSink for PipeWireCameraSink {
             (*shared_ptr).stream.store(stream, Ordering::Release);
         }
 
-        let default_size = (DEFAULT_WIDTH, DEFAULT_HEIGHT);
-        let (mut param_ptrs, param_count) = self.build_enum_format_ptrs(default_size, default_size);
+        let (mut param_ptrs, param_count) =
+            self.build_enum_format_ptrs((DEFAULT_WIDTH, DEFAULT_HEIGHT), self.receiver_size);
 
         // SAFETY: `stream` is valid, thread loop is not yet running, and `param_ptrs` point to
         // 8-byte aligned `EnumFormat` SPA pods alive for the duration of `pw_stream_connect`.
@@ -2332,6 +2362,32 @@ mod tests {
             }
             Err(other) => panic!("unexpected PipeWire open error: {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_reopen_keeps_offering_the_receiver_size() {
+        const RECEIVER: (u32, u32) = (1280, 720);
+        let frame = vec![0u8; 640 * 360 * 3 / 2];
+        let mut sink = PipeWireCameraSink::new();
+        sink.receiver_size = RECEIVER;
+
+        // Without a PipeWire server every attempt fails, and the size must survive that too.
+        for _ in 0..2 {
+            sink.reopen = Some((Instant::now(), Duration::ZERO));
+            let reopened = VirtualCameraSink::write_frame(&mut sink, 640, 360, &frame).is_ok();
+            assert_eq!(reopened, sink.is_open());
+            if reopened {
+                // SAFETY: `shared_ptr` is valid while the sink is open.
+                let shared = unsafe { &*sink.shared_ptr };
+                assert_eq!(shared.negotiated_size(), RECEIVER);
+                shared.state.store(PW_STREAM_STATE_ERROR, Ordering::Release);
+            } else {
+                assert_eq!(sink.receiver_size, RECEIVER);
+            }
+        }
+
+        assert!(sink.close().is_ok());
+        assert_eq!(sink.receiver_size, RECEIVER);
     }
 
     #[test]
