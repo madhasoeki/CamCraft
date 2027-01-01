@@ -35,6 +35,8 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::process::Command;
 use std::str::FromStr;
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
 use thiserror::Error;
 #[cfg(target_os = "linux")]
 use tracing::{debug, info, warn};
@@ -525,6 +527,10 @@ const fn glyph_5x7(ch: char) -> [u8; 7] {
     }
 }
 
+/// How often to ask the driver for the video size again while it keeps another one.
+#[cfg(target_os = "linux")]
+const SIZE_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+
 /// Linux `v4l2loopback` virtual camera sink writing directly to `/dev/videoX`.
 #[cfg(target_os = "linux")]
 pub struct V4l2LoopbackSink {
@@ -535,6 +541,8 @@ pub struct V4l2LoopbackSink {
     /// Size of the device. It differs from the video while an app keeps the camera open, because
     /// the driver does not change the size under a reader.
     device_size: (u32, u32),
+    /// When the driver was last asked for the video size.
+    negotiated_at: Option<Instant>,
     /// The frame fitted to `device_size`, reused between frames.
     fitted: Vec<u8>,
     scaler: PlaneScaler,
@@ -551,6 +559,7 @@ impl V4l2LoopbackSink {
             current_width: 0,
             current_height: 0,
             device_size: (0, 0),
+            negotiated_at: None,
             fitted: Vec::new(),
             scaler: PlaneScaler::default(),
         }
@@ -563,16 +572,25 @@ impl V4l2LoopbackSink {
         Self::new(path)
     }
 
+    /// Returns whether a frame of this size needs a format negotiation: the video size changed, or
+    /// the device still has another size and the app that held it may have closed by now.
+    fn needs_negotiation(&self, width: u32, height: u32, now: Instant) -> bool {
+        (width, height) != (self.current_width, self.current_height)
+            || ((width, height) != self.device_size
+                && self
+                    .negotiated_at
+                    .is_none_or(|at| now.saturating_duration_since(at) >= SIZE_RETRY_INTERVAL))
+    }
+
     /// Sets the V4L2 output format (VIDIOC_S_FMT) to YUV420P (`YU12`).
     ///
     /// While an app reads the camera, the driver reports success but keeps the old size. Frames are
     /// then fitted to that size.
     pub fn configure_format(&mut self, width: u32, height: u32) -> Result<(), VcamError> {
-        // If device is already open and dimensions differ, close and re-open to reset
-        // v4l2loopback internal stream buffers and avoid EBUSY (os error 16).
-        let reopen = self.device.is_some()
-            && self.current_width != 0
-            && (self.current_width != width || self.current_height != height);
+        let previous = (self.current_width, self.current_height, self.device_size);
+        // Once frames were written, v4l2loopback answers VIDIOC_S_FMT on the same handle with EBUSY
+        // (os error 16), even after the last reader has closed. Only a new handle can negotiate.
+        let reopen = self.device.is_some() && self.current_width != 0;
         if reopen {
             debug!(
                 path = %self.device_path.display(),
@@ -580,7 +598,7 @@ impl V4l2LoopbackSink {
                 old_height = self.current_height,
                 new_width = width,
                 new_height = height,
-                "Resolution changed: reopening V4L2 device to renegotiate format cleanly"
+                "Reopening V4L2 device to negotiate the format again"
             );
             self.device = None;
         }
@@ -635,14 +653,18 @@ impl V4l2LoopbackSink {
         self.current_width = width;
         self.current_height = height;
         self.device_size = (actual.width, actual.height);
-        info!(
-            path = %self.device_path.display(),
-            width,
-            height,
-            device_width = actual.width,
-            device_height = actual.height,
-            "V4L2 format successfully configured (YU12 / Planar YUV 4:2:0)"
-        );
+        self.negotiated_at = Some(Instant::now());
+        // A retry that changes nothing would otherwise fill the log.
+        if previous != (width, height, self.device_size) {
+            info!(
+                path = %self.device_path.display(),
+                width,
+                height,
+                device_width = actual.width,
+                device_height = actual.height,
+                "V4L2 format successfully configured (YU12 / Planar YUV 4:2:0)"
+            );
+        }
 
         Ok(())
     }
@@ -674,7 +696,7 @@ impl VirtualCameraSink for V4l2LoopbackSink {
             return Ok(());
         }
 
-        info!(path = %self.device_path.display(), "Opening V4L2 loopback device");
+        debug!(path = %self.device_path.display(), "Opening V4L2 loopback device");
 
         let dev = v4l::Device::with_path(&self.device_path).map_err(|e| VcamError::DeviceOpen {
             path: self.device_path.clone(),
@@ -704,7 +726,7 @@ impl VirtualCameraSink for V4l2LoopbackSink {
             });
         }
 
-        info!(
+        debug!(
             path = %self.device_path.display(),
             card = %caps.card,
             driver = %caps.driver,
@@ -742,8 +764,7 @@ impl VirtualCameraSink for V4l2LoopbackSink {
             self.open()?;
         }
 
-        // Dynamically reconfigure format if dimensions have changed
-        if width != self.current_width || height != self.current_height {
+        if self.needs_negotiation(width, height, Instant::now()) {
             self.configure_format(width, height)?;
         }
 
@@ -1308,6 +1329,24 @@ mod tests {
 
         // Otherwise the next 1920x1080 frame would skip the negotiation.
         assert_eq!(sink.current_dimensions(), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_kept_device_size_is_negotiated_again_at_a_limited_rate() {
+        let now = Instant::now();
+        let later = now + SIZE_RETRY_INTERVAL;
+        let mut sink = V4l2LoopbackSink::new("/dev/nonexistent_camcraft_video");
+        (sink.current_width, sink.current_height) = (1920, 1080);
+        sink.negotiated_at = Some(now);
+
+        sink.device_size = (1280, 720);
+        assert!(!sink.needs_negotiation(1920, 1080, now));
+        assert!(sink.needs_negotiation(1920, 1080, later));
+        assert!(sink.needs_negotiation(1280, 720, now), "new video size");
+
+        sink.device_size = (1920, 1080);
+        assert!(!sink.needs_negotiation(1920, 1080, later));
     }
 
     #[cfg(target_os = "linux")]
