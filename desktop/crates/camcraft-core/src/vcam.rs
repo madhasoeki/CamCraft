@@ -570,10 +570,10 @@ impl V4l2LoopbackSink {
     pub fn configure_format(&mut self, width: u32, height: u32) -> Result<(), VcamError> {
         // If device is already open and dimensions differ, close and re-open to reset
         // v4l2loopback internal stream buffers and avoid EBUSY (os error 16).
-        if self.device.is_some()
+        let reopen = self.device.is_some()
             && self.current_width != 0
-            && (self.current_width != width || self.current_height != height)
-        {
+            && (self.current_width != width || self.current_height != height);
+        if reopen {
             debug!(
                 path = %self.device_path.display(),
                 old_width = self.current_width,
@@ -583,6 +583,11 @@ impl V4l2LoopbackSink {
                 "Resolution changed: reopening V4L2 device to renegotiate format cleanly"
             );
             self.device = None;
+        }
+        // Forget the old size first: if a step below fails, the next frame negotiates again.
+        self.current_width = 0;
+        self.current_height = 0;
+        if reopen {
             self.open()?;
         }
 
@@ -1291,6 +1296,18 @@ mod tests {
 
         let bad_size = VirtualCameraSink::write_frame(&mut sink, 64, 64, &[0u8; 100]);
         assert!(matches!(bad_size, Err(VcamError::WriteError { .. })));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_failed_format_change_forgets_the_old_size() {
+        let mut sink = V4l2LoopbackSink::new("/dev/nonexistent_camcraft_video");
+        (sink.current_width, sink.current_height) = (1920, 1080);
+
+        assert!(sink.configure_format(1280, 720).is_err());
+
+        // Otherwise the next 1920x1080 frame would skip the negotiation.
+        assert_eq!(sink.current_dimensions(), None);
     }
 
     #[cfg(target_os = "linux")]
