@@ -2367,7 +2367,6 @@ mod tests {
     #[test]
     fn test_reopen_offers_the_newly_negotiated_size() {
         const NEGOTIATED: (u32, u32) = (1280, 720);
-        let frame = vec![0u8; 640 * 360 * 3 / 2];
         let mut sink = PipeWireCameraSink::new();
         if sink.open().is_err() {
             // No PipeWire server here; the lifecycle test checks that this is the reason.
@@ -2386,7 +2385,8 @@ mod tests {
                 .store(NEGOTIATED.1, Ordering::Release);
             shared.state.store(PW_STREAM_STATE_ERROR, Ordering::Release);
         }
-        VirtualCameraSink::write_frame(&mut sink, 640, 360, &frame).expect("reopen");
+        // Not through `write_frame`, which replaces the offers made while opening.
+        sink.reopen_if_failed().expect("reopen");
 
         assert_eq!(sink.receiver_size, NEGOTIATED);
         let advertised = sink
