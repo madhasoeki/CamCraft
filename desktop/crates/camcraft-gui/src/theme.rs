@@ -423,6 +423,10 @@ pub fn slider_row<N: egui::emath::Numeric>(
                     .step_by(format.step)
                     .show_value(false),
             );
+            // egui rounds to the step after it limits the value, which can pass the end.
+            if *value > *range.end() {
+                *value = *range.end();
+            }
             let enabled = ui.is_enabled();
             resp.widget_info(|| WidgetInfo::slider(enabled, value.to_f64(), label));
 
@@ -970,6 +974,27 @@ fn peak_led_index(peak_norm: f32, total_leds: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slider_keeps_a_maximum_that_is_not_on_a_step() {
+        let format = SliderFormat {
+            suffix: "×",
+            decimals: 1,
+            step: 0.1,
+        };
+        let ctx = egui::Context::default();
+        let mut zoom = 4.56_f32;
+        for _ in 0..3 {
+            let mut changed = false;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                changed |= slider_row(ui, "Zoom", &mut zoom, 1.0..=4.56, &format);
+            });
+            // Nothing is drawn, so the font texture is not needed.
+            output.textures_delta.clear();
+            assert_eq!(zoom, 4.56);
+            assert!(!changed, "an untouched slider must not send a command");
+        }
+    }
 
     fn relative_luminance(c: Color32) -> f64 {
         fn channel(v: u8) -> f64 {
