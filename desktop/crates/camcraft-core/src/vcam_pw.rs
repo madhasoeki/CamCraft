@@ -2365,29 +2365,52 @@ mod tests {
     }
 
     #[test]
-    fn test_reopen_keeps_offering_the_receiver_size() {
+    fn test_reopen_offers_the_newly_negotiated_size() {
+        const NEGOTIATED: (u32, u32) = (1280, 720);
+        let frame = vec![0u8; 640 * 360 * 3 / 2];
+        let mut sink = PipeWireCameraSink::new();
+        if sink.open().is_err() {
+            // No PipeWire server here; the lifecycle test checks that this is the reason.
+            return;
+        }
+        assert_ne!(sink.receiver_size, NEGOTIATED);
+
+        {
+            // SAFETY: `shared_ptr` is valid while the sink is open.
+            let shared = unsafe { &*sink.shared_ptr };
+            shared
+                .negotiated_width
+                .store(NEGOTIATED.0, Ordering::Release);
+            shared
+                .negotiated_height
+                .store(NEGOTIATED.1, Ordering::Release);
+            shared.state.store(PW_STREAM_STATE_ERROR, Ordering::Release);
+        }
+        VirtualCameraSink::write_frame(&mut sink, 640, 360, &frame).expect("reopen");
+
+        assert_eq!(sink.receiver_size, NEGOTIATED);
+        let advertised = sink
+            .enum_format_pods
+            .iter()
+            .any(|pod| parse_video_format_and_size_from_pod(&pod.to_bytes()).1 == Some(NEGOTIATED));
+        assert!(advertised, "the reopened stream must offer {NEGOTIATED:?}");
+    }
+
+    #[test]
+    fn test_failed_reopen_keeps_the_receiver_size() {
         const RECEIVER: (u32, u32) = (1280, 720);
         let frame = vec![0u8; 640 * 360 * 3 / 2];
         let mut sink = PipeWireCameraSink::new();
         sink.receiver_size = RECEIVER;
 
-        // Without a PipeWire server every attempt fails, and the size must survive that too.
+        // Without a PipeWire server every attempt fails; with one, they reopen the stream.
         for _ in 0..2 {
             sink.reopen = Some((Instant::now(), Duration::ZERO));
             let reopened = VirtualCameraSink::write_frame(&mut sink, 640, 360, &frame).is_ok();
             assert_eq!(reopened, sink.is_open());
-            if reopened {
-                // SAFETY: `shared_ptr` is valid while the sink is open.
-                let shared = unsafe { &*sink.shared_ptr };
-                assert_eq!(shared.negotiated_size(), RECEIVER);
-                shared.state.store(PW_STREAM_STATE_ERROR, Ordering::Release);
-            } else {
-                assert_eq!(sink.receiver_size, RECEIVER);
-            }
+            sink.close_stream();
+            assert_eq!(sink.receiver_size, RECEIVER);
         }
-
-        assert!(sink.close().is_ok());
-        assert_eq!(sink.receiver_size, RECEIVER);
     }
 
     #[test]
