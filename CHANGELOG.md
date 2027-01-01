@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Latency display.** The desktop header now shows the total latency from the phone's camera to the virtual camera. Hover over it to see where the time goes: camera, encoding, sending, network, decoding, and virtual camera. The color shows whether the latency added after the camera meets the target (35 ms over USB, 60 ms over Wi-Fi). The CLI prints the same numbers every second. Needs a working virtual camera and this version on both the PC and the phone; otherwise the header keeps showing the round-trip time.
 
 ### Fixed
+- **Virtual camera (Linux, PipeWire):** Changing the resolution or rotating the video no longer stops the picture in OBS and other apps that keep the size they started with. The video is now fitted to that size, with black bars when the shape differs. To use the new size, select it in the app. If the camera stream still fails, CamCraft reopens it by itself; before, you had to reconnect the phone.
 - **Desktop:** The Disconnect button and the settings below it no longer disappear below the window edge.
 - **Direct USB (Linux):** The PC now waits 30 seconds instead of 5 for the phone's first answer, so there is time to confirm Android's USB dialog. If the phone stays silent, the message says what to do.
 - **Android:** Impossible `ConfigureStream` values (such as a zero width) are now rejected. Previously they stopped the video and were reused for every later connection until the settings were changed.
