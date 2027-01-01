@@ -28,6 +28,7 @@
   - **Zero-Setup PipeWire Virtual Camera (+ Legacy V4L2 Fallback):** Streams directly into PipeWire as `"CamCraft Virtual Camera"` via runtime-loaded `libpipewire-0.3` (no kernel modules required!), with automatic fallback to `v4l2loopback` (`/dev/video10`) when needed — ready for OBS Studio, Discord / Vesktop, Chromium, Firefox, and Zoom.
   - **Virtual Microphone (Mono / Stereo, PCM / Opus):** Forwards 48 kHz mono or stereo microphone audio (`pcm_s16le` or Opus 32–256 kbps via `MediaCodec` + FFmpeg Opus decoder) into a PipeWire/PulseAudio virtual source (`"CamCraft Virtual Mic"`) with a live dBFS LED VU meter.
 - **Two-Way Studio Controls:** Switch lenses (front / back / ultrawide), resolution, FPS, bitrate (4–40 Mbps), zoom, exposure compensation (EV), autofocus or True Manual Focus (`LENS_FOCUS_DISTANCE`), torch, horizontal mirror, 90° rotation, audio layout/codec/bitrate, and mute from either desktop GUI or phone.
+- **Live Latency Display:** The desktop status bar shows the total latency from the phone's camera to the virtual camera. Hover over it to see how long each step takes. The color shows whether the latency added after the camera meets the target: 35 ms over USB, 60 ms over Wi-Fi.
 - **Built for Long Sessions:** Automatic 2-second reconnection with a non-freezing Standby Frame (`"CAMCRAFT - RECONNECTING..."`), **Eco / Balanced / Crisp** laptop preview profiles, and an **OLED Battery Saver** black overlay (`0.01f` brightness + anti-burn-in drift) on Android.
 - **Seamless In-App Updates:** Desktop (`camcraft-gui` / `camcraft-cli`) and Android check GitHub Releases automatically and verify `SHA256SUMS.txt` — AppImages and portable archives update in place, `.rpm`/`.deb` packages download cleanly with ready-to-run install commands, and Android launches the APK installer directly.
 
@@ -77,6 +78,10 @@ Download the latest release assets from [**GitHub Releases**](https://github.com
 | **Android (Universal APK, ~2.8 MB)** | `camcraft-android-vX.Y.Z.apk` | Install directly on Android 10+ (API 29+) |
 
 Portable archives (`camcraft-desktop-windows-x86_64.zip`, `camcraft-desktop-fedora-x86_64.tar.gz`, `camcraft-desktop-linux-x86_64.tar.gz`) and `SHA256SUMS.txt` are also published on every release.
+
+#### Updating from v0.2.1 or older
+- **Android:** Uninstall the old CamCraft app once, then install the new APK. Older releases used a different signing key each time, so Android refuses to update them. Later updates install normally.
+- **Update the PC and the phone together.** Older desktop versions cannot connect to the new Android app over Wi-Fi.
 
 ### 2. Virtual Camera, Virtual Mic & USB Setup
 
@@ -132,6 +137,13 @@ cd android
 3. Select **CamCraft Virtual Camera** and **CamCraft Virtual Mic** inside OBS Studio, Discord / Vesktop, Chromium, or Firefox.
 
 The camera and audio settings are next to the video, and changes apply at once. Changing the lens, resolution, frame rate or bitrate interrupts the video for a moment.
+
+#### Changing the resolution while OBS is open (Linux)
+OBS and some other apps keep the video size they started with. If you rotate the video or change the resolution, CamCraft fits the picture to that size and adds black bars when the shape differs.
+
+To get real 4K, choose **4K** in CamCraft before you open the other app. If it is already open:
+- **PipeWire:** select the new size in that app's camera settings.
+- **V4L2:** close every app that uses the camera, wait about 3 seconds while CamCraft keeps streaming, then open the app again.
 
 **Keyboard shortcuts (GUI):** `[M]` Mute Mic · `[P]` Pause/Resume Preview (lowest CPU latency) · `[H]` Horizontal Mirror · `[R]` Rotate +90° CW.
 

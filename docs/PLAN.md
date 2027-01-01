@@ -16,7 +16,7 @@ Dokumen ini membagi pengembangan **CamCraft** menjadi **8 Tahap Berurutan (Verti
 | **Tahap 5** | Native Desktop GUI & Two-Way Camera Controls | Aplikasi GUI Rust (`egui`/`iced`) + Kontrol Lensa/EV/Zoom | Klik tombol di GUI Fedora langsung mengubah lensa/exposure HP |
 | **Tahap 6** | Koneksi Nirkabel Wi-Fi & mDNS Discovery | Streaming tanpa kabel + QR/Auto-discovery LAN | Streaming 1080p@60fps berjalan mulus tanpa kabel USB |
 | **Tahap 7** | Audio Streaming (Opus) & PipeWire Virtual Mic | `AudioRecord` -> Opus -> PipeWire Virtual Source | Suara dari mikrofon HP masuk sebagai input mikrofon di Fedora |
-| **Tahap 8** | Optimasi Zero-Copy, OLED Saver & Polish | Profiling memori/latensi, mode layar gelap HP, auto-reconnect | Latensi USB < 35ms, pemakaian CPU rendah, siap rilis v0.1 |
+| **Tahap 8** | Optimasi Zero-Copy, OLED Saver & Polish | Profiling memori/latensi, mode layar gelap HP, auto-reconnect | Latensi tambahan USB (di luar kamera) <= 35 ms, pemakaian CPU rendah, siap rilis v0.1 |
 
 ---
 
