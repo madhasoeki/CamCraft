@@ -11,9 +11,9 @@
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicPtr, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
 
@@ -109,6 +109,12 @@ const DEFAULT_FPS: u32 = 30;
 const MAX_FPS: u32 = 60;
 const CONNECT_POLL_STEPS: usize = 15;
 const CONNECT_POLL_STEP_MS: u64 = 10;
+/// Sizes offered next to the size of the incoming video: the default size and the size in use.
+const MAX_OFFERED_SIZES: usize = 3;
+const MAX_ENUM_FORMATS: usize = SUPPORTED_VIDEO_FORMATS.len() * MAX_OFFERED_SIZES;
+/// First and longest wait between attempts to reopen a stream that failed.
+const REOPEN_DELAY_MIN: Duration = Duration::from_millis(500);
+const REOPEN_DELAY_MAX: Duration = Duration::from_secs(15);
 
 /// Opaque PipeWire threaded loop handle (`struct pw_thread_loop`).
 #[repr(C)]
@@ -215,7 +221,7 @@ static STREAM_EVENTS: PwStreamEvents = PwStreamEvents {
     control_info: None,
     io_changed: None,
     param_changed: Some(on_param_changed),
-    add_buffer: Some(on_add_buffer),
+    add_buffer: None,
     remove_buffer: None,
     process: Some(on_process),
     drained: None,
@@ -823,19 +829,30 @@ pub fn parse_video_format_and_size_from_pod(pod_bytes: &[u8]) -> (Option<u32>, O
         if prop_end > total_end {
             break;
         }
+        // PipeWire may wrap a fixed value in a choice: its type and flags, then the size and type
+        // of its values, then the values. The first one is the value to use.
+        let (value, val_size, val_type) = if val_type == SPA_TYPE_CHOICE && val_size >= 16 {
+            (
+                offset + 32,
+                val_size - 16,
+                read_pod_u32(pod_bytes, offset + 28).unwrap_or_default(),
+            )
+        } else {
+            (offset + 16, val_size, val_type)
+        };
         if key == SPA_FORMAT_VIDEO_FORMAT && val_type == SPA_TYPE_ID && val_size >= 4 {
-            format = read_pod_u32(pod_bytes, offset + 16);
+            format = read_pod_u32(pod_bytes, value);
         } else if key == SPA_FORMAT_VIDEO_SIZE
             && val_type == SPA_TYPE_RECTANGLE
             && val_size >= 8
             && let (Some(w), Some(h)) = (
-                read_pod_u32(pod_bytes, offset + 16),
-                read_pod_u32(pod_bytes, offset + 20),
+                read_pod_u32(pod_bytes, value),
+                read_pod_u32(pod_bytes, value + 4),
             )
         {
             size = Some((w, h));
         }
-        let Some(prop_total) = 16usize.checked_add(val_size) else {
+        let Some(prop_total) = prop_end.checked_sub(offset) else {
             break;
         };
         let Some(padded_total) = prop_total.checked_add(7).map(|p| p & !7usize) else {
@@ -970,30 +987,182 @@ struct LatestFrame {
     width: u32,
     height: u32,
     data: Vec<u8>,
+    /// `data` fitted to the negotiated size, reused between frames.
+    fitted: Vec<u8>,
+    scaler: PlaneScaler,
 }
 
 struct SharedState {
     api: Arc<PipeWireApi>,
     stream: AtomicPtr<PwStream>,
     state: AtomicI32,
-    width: AtomicU32,
-    height: AtomicU32,
-    allocated_width: AtomicU32,
-    allocated_height: AtomicU32,
+    negotiated_width: AtomicU32,
+    negotiated_height: AtomicU32,
     negotiated_format: AtomicU32,
-    renegotiating: AtomicBool,
     latest_frame: Mutex<LatestFrame>,
 }
 
-fn should_clear_renegotiating_on_param_changed(
-    negotiated_size: Option<(u32, u32)>,
-    target_dims: (u32, u32),
-    allocated_dims: (u32, u32),
+/// Lists the sizes to offer for `video`-sized frames, best first.
+///
+/// Apps such as OBS accept only the size they first connected with. Without that size in the
+/// list, PipeWire breaks the link as soon as the video changes size (resolution or rotation).
+fn offered_sizes(
+    video: (u32, u32),
+    in_use: (u32, u32),
+) -> ([(u32, u32); MAX_OFFERED_SIZES], usize) {
+    let mut sizes = [video; MAX_OFFERED_SIZES];
+    let mut count = 1;
+    for size in [in_use, (DEFAULT_WIDTH, DEFAULT_HEIGHT)] {
+        if size.0 > 0 && size.1 > 0 && !sizes[..count].contains(&size) {
+            sizes[count] = size;
+            count += 1;
+        }
+    }
+    (sizes, count)
+}
+
+/// Largest even-sized rectangle with the aspect ratio of `src` that fits in `dst`, centered at
+/// even offsets: `(x, y, width, height)`.
+fn fit_rect(src: (usize, usize), dst: (usize, usize)) -> (usize, usize, usize, usize) {
+    let (width, height) = if src.0 * dst.1 > dst.0 * src.1 {
+        (dst.0, dst.0 * src.1 / src.0)
+    } else {
+        (dst.1 * src.0 / src.1, dst.1)
+    };
+    let (width, height) = ((width & !1).max(2), (height & !1).max(2));
+    (
+        ((dst.0 - width) / 2) & !1,
+        ((dst.1 - height) / 2) & !1,
+        width,
+        height,
+    )
+}
+
+/// Source position of output sample `i` as `(index, next index, weight of next in 1/256)`.
+fn sample_position(i: usize, src_len: usize, dst_len: usize) -> (usize, usize, u32) {
+    // Sample centers are aligned, so halving the size averages pairs of pixels.
+    let pos = ((2 * i + 1) * src_len * 128 / dst_len).saturating_sub(128);
+    let index = (pos >> 8).min(src_len - 1);
+    (index, (index + 1).min(src_len - 1), (pos & 255) as u32)
+}
+
+/// Scales 8-bit planes with bilinear filtering, reusing its buffers between frames.
+#[derive(Default)]
+struct PlaneScaler {
+    columns: Vec<(usize, usize, u32)>,
+    /// Two source rows scaled to the output width, and which source rows they are.
+    rows: [Vec<u16>; 2],
+    cached: [Option<usize>; 2],
+}
+
+impl PlaneScaler {
+    /// Scales `src` into a `(x, y, width, height)` rectangle of `dst`.
+    fn scale(
+        &mut self,
+        src: &[u8],
+        (src_width, src_height): (usize, usize),
+        dst: &mut [u8],
+        dst_stride: usize,
+        (x, y, width, height): (usize, usize, usize, usize),
+    ) {
+        let out_rows = dst
+            .chunks_exact_mut(dst_stride)
+            .skip(y)
+            .take(height)
+            .map(|row| &mut row[x..x + width]);
+
+        // Exactly half the size (4K to 1080p): average each 2x2 block.
+        if (src_width, src_height) == (width * 2, height * 2) {
+            for (out, pair) in out_rows.zip(src.chunks_exact(src_width * 2)) {
+                let (top, bottom) = pair.split_at(src_width);
+                let (top, _) = top.as_chunks::<2>();
+                let (bottom, _) = bottom.as_chunks::<2>();
+                for (out, (a, b)) in out.iter_mut().zip(top.iter().zip(bottom)) {
+                    let sum = u16::from(a[0]) + u16::from(a[1]) + u16::from(b[0]) + u16::from(b[1]);
+                    *out = ((sum + 2) >> 2) as u8;
+                }
+            }
+            return;
+        }
+
+        self.columns.clear();
+        self.columns
+            .extend((0..width).map(|col| sample_position(col, src_width, width)));
+        self.cached = [None; 2];
+        for (row, out) in out_rows.enumerate() {
+            let (top, bottom, weight) = sample_position(row, src_height, height);
+            if self.cached[1] == Some(top) {
+                self.rows.swap(0, 1);
+                self.cached.swap(0, 1);
+            }
+            for (slot, source) in [top, bottom].into_iter().enumerate() {
+                if self.cached[slot] != Some(source) {
+                    let line = &src[source * src_width..][..src_width];
+                    self.rows[slot].clear();
+                    self.rows[slot].extend(self.columns.iter().map(|&(left, right, weight)| {
+                        (u32::from(line[left]) * (256 - weight) + u32::from(line[right]) * weight)
+                            as u16
+                    }));
+                    self.cached[slot] = Some(source);
+                }
+            }
+            for (out, (&upper, &lower)) in
+                out.iter_mut().zip(self.rows[0].iter().zip(&self.rows[1]))
+            {
+                let sum = u32::from(upper) * (256 - weight) + u32::from(lower) * weight;
+                *out = ((sum + (1 << 15)) >> 16) as u8;
+            }
+        }
+    }
+}
+
+/// Fits a `YUV420P` frame into `dst_size`, keeping its aspect ratio and filling the rest with
+/// black. Returns `false` if a size is not positive and even or `src` has the wrong length.
+fn fit_yuv420p(
+    scaler: &mut PlaneScaler,
+    src: &[u8],
+    src_size: (u32, u32),
+    dst: &mut Vec<u8>,
+    dst_size: (u32, u32),
 ) -> bool {
-    target_dims.0 > 0
-        && target_dims.1 > 0
-        && negotiated_size == Some(target_dims)
-        && allocated_dims == target_dims
+    let valid = |(w, h): (u32, u32)| w > 0 && h > 0 && w % 2 == 0 && h % 2 == 0;
+    let (Some((_, src_len)), Some((_, dst_len))) = (
+        video_format_stride_and_size(SPA_VIDEO_FORMAT_I420, src_size.0, src_size.1),
+        video_format_stride_and_size(SPA_VIDEO_FORMAT_I420, dst_size.0, dst_size.1),
+    ) else {
+        return false;
+    };
+    if !valid(src_size) || !valid(dst_size) || src.len() != src_len {
+        return false;
+    }
+
+    let src_size = (src_size.0 as usize, src_size.1 as usize);
+    let dst_size = (dst_size.0 as usize, dst_size.1 as usize);
+    let (x, y, width, height) = fit_rect(src_size, dst_size);
+    let luma_len = dst_size.0 * dst_size.1;
+    dst.resize(dst_len, 0);
+    if (width, height) != dst_size {
+        dst[..luma_len].fill(16);
+        dst[luma_len..].fill(128);
+    }
+
+    let (src_y, src_uv) = src.split_at(src_size.0 * src_size.1);
+    let (dst_y, dst_uv) = dst.split_at_mut(luma_len);
+    scaler.scale(src_y, src_size, dst_y, dst_size.0, (x, y, width, height));
+    let half = (src_size.0 / 2, src_size.1 / 2);
+    for (src_plane, dst_plane) in src_uv
+        .chunks_exact(half.0 * half.1)
+        .zip(dst_uv.chunks_exact_mut(luma_len / 4))
+    {
+        scaler.scale(
+            src_plane,
+            half,
+            dst_plane,
+            dst_size.0 / 2,
+            (x / 2, y / 2, width / 2, height / 2),
+        );
+    }
+    true
 }
 
 #[derive(Clone, Copy)]
@@ -1001,46 +1170,6 @@ struct PwStreamFrameSpec {
     format: u32,
     width: u32,
     height: u32,
-    renegotiating: bool,
-}
-
-fn should_copy_pw_frame(
-    frame: &LatestFrame,
-    spec: PwStreamFrameSpec,
-    buffer_maxsize: usize,
-) -> Option<(u32, usize)> {
-    if spec.renegotiating
-        || frame.data.is_empty()
-        || frame.width != spec.width
-        || frame.height != spec.height
-    {
-        return None;
-    }
-    let (stride, req_size) = video_format_stride_and_size(spec.format, spec.width, spec.height)?;
-    if buffer_maxsize < req_size {
-        return None;
-    }
-    Some((stride, req_size))
-}
-
-/// Checks whether `pw_buf` exposes at least `req_size` writable bytes on plane 0.
-///
-/// # Safety
-/// `pw_buf` must be a valid non-null `PwBuffer` pointer owned by PipeWire.
-unsafe fn pw_buffer_has_capacity(pw_buf: *mut PwBuffer, req_size: usize) -> bool {
-    // SAFETY: `pw_buf` is a non-null `PwBuffer` pointer passed by PipeWire.
-    let spa_buf = unsafe { (*pw_buf).buffer };
-    if spa_buf.is_null() {
-        return false;
-    }
-    // SAFETY: `spa_buf` points to a valid `SpaBuffer`.
-    let (n_datas, datas_ptr) = unsafe { ((*spa_buf).n_datas, (*spa_buf).datas) };
-    if n_datas == 0 || datas_ptr.is_null() {
-        return false;
-    }
-    // SAFETY: `n_datas >= 1` guarantees `datas_ptr[0]` is a valid `SpaData`.
-    let d0 = unsafe { &*datas_ptr };
-    !d0.data.is_null() && !d0.chunk.is_null() && (d0.maxsize as usize) >= req_size
 }
 
 struct ThreadLoopLockGuard<'a> {
@@ -1077,7 +1206,7 @@ unsafe fn fill_and_queue_pw_buffer(
     api: &PipeWireApi,
     stream: *mut PwStream,
     pw_buf: *mut PwBuffer,
-    frame: &LatestFrame,
+    frame: &[u8],
     spec: PwStreamFrameSpec,
 ) {
     // SAFETY: `pw_buf` is a non-null buffer returned by `pw_stream_dequeue_buffer`.
@@ -1094,26 +1223,29 @@ unsafe fn fill_and_queue_pw_buffer(
 
             if !dst_ptr.is_null() && !chunk_ptr.is_null() {
                 let mut written = None;
-                if let Some((stride, req_size)) = should_copy_pw_frame(frame, spec, maxsize) {
+                if let Some((stride, req_size)) =
+                    video_format_stride_and_size(spec.format, spec.width, spec.height)
+                    && maxsize >= req_size
+                {
                     // SAFETY: `dst_ptr` points to a mapped PipeWire buffer of at least `maxsize`
-                    // bytes (`>= req_size`) and does not overlap with Rust-owned `frame.data`.
+                    // bytes (`>= req_size`) and does not overlap with Rust-owned `frame`.
                     let dst_slice = unsafe { std::slice::from_raw_parts_mut(dst_ptr, maxsize) };
                     let converted = match spec.format {
                         SPA_VIDEO_FORMAT_YUY2 => convert_yuv420p_to_yuy2(
-                            &frame.data,
+                            frame,
                             dst_slice,
                             spec.width as usize,
                             spec.height as usize,
                         ),
                         SPA_VIDEO_FORMAT_RGBA => convert_yuv420p_to_rgba(
-                            &frame.data,
+                            frame,
                             dst_slice,
                             spec.width as usize,
                             spec.height as usize,
                         ),
                         SPA_VIDEO_FORMAT_I420 => {
-                            if frame.data.len() == req_size && dst_slice.len() >= req_size {
-                                dst_slice[..req_size].copy_from_slice(&frame.data);
+                            if frame.len() == req_size {
+                                dst_slice[..req_size].copy_from_slice(frame);
                                 Some(req_size)
                             } else {
                                 None
@@ -1195,13 +1327,16 @@ unsafe extern "C" fn on_param_changed(data: *mut c_void, id: u32, param: *const 
 
     // SAFETY: `param` is non-null when `id == SPA_PARAM_FORMAT`, starting with an 8-byte `SpaPod`.
     let pod_size = unsafe { (*param).size } as usize;
-    let mut negotiated_size = None;
     if (8..=64 * 1024).contains(&pod_size) {
         let total_len = 8usize.saturating_add(pod_size);
         // SAFETY: PipeWire guarantees `param` points to `8 + pod.size` readable bytes.
         let pod_bytes = unsafe { std::slice::from_raw_parts(param.cast::<u8>(), total_len) };
         let (fmt_opt, size_opt) = parse_video_format_and_size_from_pod(pod_bytes);
-        negotiated_size = size_opt;
+        if let Some((width, height)) = size_opt {
+            shared.negotiated_width.store(width, Ordering::Release);
+            shared.negotiated_height.store(height, Ordering::Release);
+            debug!(width, height, "Negotiated PipeWire virtual camera size");
+        }
         if let Some(fmt) = fmt_opt
             && SUPPORTED_VIDEO_FORMATS.contains(&fmt)
         {
@@ -1210,8 +1345,8 @@ unsafe extern "C" fn on_param_changed(data: *mut c_void, id: u32, param: *const 
         }
     }
 
-    let width = shared.width.load(Ordering::Acquire);
-    let height = shared.height.load(Ordering::Acquire);
+    let width = shared.negotiated_width.load(Ordering::Acquire);
+    let height = shared.negotiated_height.load(Ordering::Acquire);
     if width == 0 || height == 0 {
         return;
     }
@@ -1227,58 +1362,6 @@ unsafe extern "C" fn on_param_changed(data: *mut c_void, id: u32, param: *const 
             rc,
             negotiated_format, width, height, "pw_stream_update_params(SPA_PARAM_Buffers) failed"
         );
-        return;
-    }
-
-    let alloc_dims = (
-        shared.allocated_width.load(Ordering::Acquire),
-        shared.allocated_height.load(Ordering::Acquire),
-    );
-    if should_clear_renegotiating_on_param_changed(negotiated_size, (width, height), alloc_dims) {
-        let was_renegotiating = shared.renegotiating.swap(false, Ordering::AcqRel);
-        if was_renegotiating && shared.state.load(Ordering::Acquire) == PW_STREAM_STATE_STREAMING {
-            // SAFETY: `stream` is valid and callback runs inside PipeWire's thread loop.
-            let trig_rc = unsafe { (shared.api.pw_stream_trigger_process)(stream) };
-            if trig_rc < 0 {
-                debug!(
-                    rc = trig_rc,
-                    "pw_stream_trigger_process after param_changed returned non-zero"
-                );
-            }
-        }
-    }
-}
-
-unsafe extern "C" fn on_add_buffer(data: *mut c_void, buffer: *mut PwBuffer) {
-    if data.is_null() || buffer.is_null() {
-        return;
-    }
-    // SAFETY: `data` is the boxed `SharedState` pointer kept alive until after loop stop.
-    let shared = unsafe { &*data.cast::<SharedState>() };
-    let format = shared.negotiated_format.load(Ordering::Acquire);
-    let width = shared.width.load(Ordering::Acquire);
-    let height = shared.height.load(Ordering::Acquire);
-    let Some((_, req_size)) = video_format_stride_and_size(format, width, height) else {
-        return;
-    };
-    // SAFETY: `buffer` is a valid non-null `PwBuffer` supplied by PipeWire's `add_buffer` event.
-    if unsafe { pw_buffer_has_capacity(buffer, req_size) } {
-        shared.allocated_width.store(width, Ordering::Release);
-        shared.allocated_height.store(height, Ordering::Release);
-        let was_renegotiating = shared.renegotiating.swap(false, Ordering::AcqRel);
-        if was_renegotiating && shared.state.load(Ordering::Acquire) == PW_STREAM_STATE_STREAMING {
-            let stream = shared.stream.load(Ordering::Acquire);
-            if !stream.is_null() {
-                // SAFETY: `stream` is valid and `on_add_buffer` runs inside PipeWire's thread loop.
-                let rc = unsafe { (shared.api.pw_stream_trigger_process)(stream) };
-                if rc < 0 {
-                    debug!(
-                        rc,
-                        "pw_stream_trigger_process after add_buffer returned non-zero"
-                    );
-                }
-            }
-        }
     }
 }
 
@@ -1301,18 +1384,37 @@ unsafe extern "C" fn on_process(data: *mut c_void) {
 
     let spec = PwStreamFrameSpec {
         format: shared.negotiated_format.load(Ordering::Acquire),
-        width: shared.width.load(Ordering::Acquire),
-        height: shared.height.load(Ordering::Acquire),
-        renegotiating: shared.renegotiating.load(Ordering::Acquire),
+        width: shared.negotiated_width.load(Ordering::Acquire),
+        height: shared.negotiated_height.load(Ordering::Acquire),
     };
-    let latest = shared
+    let mut latest = shared
         .latest_frame
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let LatestFrame {
+        width,
+        height,
+        data,
+        fitted,
+        scaler,
+    } = &mut *latest;
+    let frame: &[u8] = if (*width, *height) == (spec.width, spec.height) {
+        data
+    } else if fit_yuv420p(
+        scaler,
+        data,
+        (*width, *height),
+        fitted,
+        (spec.width, spec.height),
+    ) {
+        fitted
+    } else {
+        &[]
+    };
 
     // SAFETY: `stream` and `pw_buf` are valid and we are inside PipeWire's process callback.
     unsafe {
-        fill_and_queue_pw_buffer(&shared.api, stream, pw_buf, &latest, spec);
+        fill_and_queue_pw_buffer(&shared.api, stream, pw_buf, frame, spec);
     }
 }
 
@@ -1322,8 +1424,10 @@ pub struct PipeWireCameraSink {
     shared_ptr: *mut SharedState,
     configured_width: u32,
     configured_height: u32,
-    enum_format_pods: [SpaPodBuilder; SUPPORTED_VIDEO_FORMATS.len()],
+    enum_format_pods: [SpaPodBuilder; MAX_ENUM_FORMATS],
     standby_scratch: Vec<u8>,
+    /// Earliest time and next delay for reopening a failed stream; `None` while it works.
+    reopen: Option<(Instant, Duration)>,
 }
 
 // SAFETY: `PipeWireCameraSink` has exclusive ownership of `thread_loop` and the owner-side
@@ -1340,37 +1444,76 @@ impl PipeWireCameraSink {
             shared_ptr: ptr::null_mut(),
             configured_width: 0,
             configured_height: 0,
-            enum_format_pods: [
-                SpaPodBuilder::with_capacity_words(24),
-                SpaPodBuilder::with_capacity_words(24),
-                SpaPodBuilder::with_capacity_words(24),
-            ],
+            enum_format_pods: std::array::from_fn(|_| SpaPodBuilder::with_capacity_words(24)),
             standby_scratch: Vec::new(),
+            reopen: None,
         }
     }
 
+    /// Builds the `EnumFormat` pods for `video`-sized frames: every pixel format at the size of the
+    /// video first, then at the other offered sizes. Returns the pods and how many are valid.
     fn build_enum_format_ptrs(
         &mut self,
-        width: u32,
-        height: u32,
-    ) -> [*const SpaPod; SUPPORTED_VIDEO_FORMATS.len()] {
-        let mut ptrs: [*const SpaPod; SUPPORTED_VIDEO_FORMATS.len()] = [ptr::null(); 3];
-        for ((pod_builder, &fmt), slot) in self
+        video: (u32, u32),
+        in_use: (u32, u32),
+    ) -> ([*const SpaPod; MAX_ENUM_FORMATS], u32) {
+        let mut ptrs = [ptr::null(); MAX_ENUM_FORMATS];
+        let (sizes, size_count) = offered_sizes(video, in_use);
+        let formats = sizes[..size_count]
+            .iter()
+            .flat_map(|&size| SUPPORTED_VIDEO_FORMATS.map(|format| (format, size)));
+        let mut count = 0;
+        for ((pod_builder, slot), (format, (width, height))) in self
             .enum_format_pods
             .iter_mut()
-            .zip(SUPPORTED_VIDEO_FORMATS.iter())
             .zip(ptrs.iter_mut())
+            .zip(formats)
         {
             build_video_enum_format_pod_for_format_into(
                 pod_builder,
-                fmt,
+                format,
                 width,
                 height,
                 DEFAULT_FPS,
             );
             *slot = pod_builder.as_pod_ptr();
+            count += 1;
         }
-        ptrs
+        (ptrs, count)
+    }
+
+    /// Reopens the stream after PipeWire reported an error, waiting longer after each attempt.
+    /// Apps see the camera disappear and come back, and most of them reconnect by themselves.
+    fn reopen_if_failed(&mut self) -> Result<(), VcamError> {
+        // SAFETY: `shared_ptr` is valid while it is non-null; it is freed only in `close_stream`.
+        let state = (!self.shared_ptr.is_null())
+            .then(|| unsafe { (*self.shared_ptr).state.load(Ordering::Acquire) });
+        match state {
+            Some(PW_STREAM_STATE_STREAMING) => {
+                self.reopen = None;
+                return Ok(());
+            }
+            Some(PW_STREAM_STATE_ERROR) => {}
+            None if self.reopen.is_some() => {}
+            _ => return Ok(()),
+        }
+
+        let now = Instant::now();
+        let delay = match self.reopen {
+            Some((at, _)) if now < at => {
+                return Err(VcamError::DeviceOpen {
+                    path: PathBuf::from(PIPEWIRE_DEVICE_PATH),
+                    details: "PipeWire virtual camera stream failed; waiting to reopen it"
+                        .to_owned(),
+                });
+            }
+            Some((_, delay)) => delay,
+            None => REOPEN_DELAY_MIN,
+        };
+        self.reopen = Some((now + delay, (delay * 2).min(REOPEN_DELAY_MAX)));
+        info!("Reopening the PipeWire virtual camera after a stream error");
+        self.close_stream();
+        self.open()
     }
 
     fn write_frame_validated(
@@ -1413,6 +1556,7 @@ impl PipeWireCameraSink {
             });
         }
 
+        self.reopen_if_failed()?;
         let Some(tl) = self.thread_loop else {
             return Err(VcamError::NotOpen);
         };
@@ -1421,7 +1565,7 @@ impl PipeWireCameraSink {
         }
 
         // SAFETY: `self.shared_ptr` is non-null while `self.thread_loop` is open and is only
-        // freed inside `close()` after `pw_thread_loop_stop`.
+        // freed inside `close_stream()` after `pw_thread_loop_stop`.
         let shared = unsafe { &*self.shared_ptr };
 
         // Lock `latest_frame` strictly outside `pw_thread_loop_lock` to avoid lock-order
@@ -1440,14 +1584,6 @@ impl PipeWireCameraSink {
         let dims_changed = self.configured_width != width || self.configured_height != height;
         let state = shared.state.load(Ordering::Acquire);
 
-        if state == PW_STREAM_STATE_ERROR {
-            return Err(VcamError::WriteError {
-                path: dev_path.to_path_buf(),
-                bytes: data.len(),
-                details: "PipeWire virtual camera stream is in ERROR state".to_owned(),
-            });
-        }
-
         if !dims_changed && state != PW_STREAM_STATE_STREAMING {
             return Ok(());
         }
@@ -1459,25 +1595,18 @@ impl PipeWireCameraSink {
         }
 
         if dims_changed {
-            let prev_width = shared.width.swap(width, Ordering::AcqRel);
-            let prev_height = shared.height.swap(height, Ordering::AcqRel);
-            let prev_renegotiating = shared.renegotiating.swap(true, Ordering::AcqRel);
-            let mut param_ptrs = self.build_enum_format_ptrs(width, height);
+            let in_use = (
+                shared.negotiated_width.load(Ordering::Acquire),
+                shared.negotiated_height.load(Ordering::Acquire),
+            );
+            let (mut param_ptrs, param_count) =
+                self.build_enum_format_ptrs((width, height), in_use);
             // SAFETY: `stream` is valid, loop lock is held by `_lock`, and `param_ptrs` point to
             // 8-byte aligned `EnumFormat` SPA pods alive for the duration of this call.
             let rc = unsafe {
-                (shared.api.pw_stream_update_params)(
-                    stream,
-                    param_ptrs.as_mut_ptr(),
-                    SUPPORTED_VIDEO_FORMATS.len() as u32,
-                )
+                (shared.api.pw_stream_update_params)(stream, param_ptrs.as_mut_ptr(), param_count)
             };
             if rc < 0 {
-                shared.width.store(prev_width, Ordering::Release);
-                shared.height.store(prev_height, Ordering::Release);
-                shared
-                    .renegotiating
-                    .store(prev_renegotiating, Ordering::Release);
                 return Err(VcamError::FormatError {
                     path: dev_path.to_path_buf(),
                     width,
@@ -1499,6 +1628,55 @@ impl PipeWireCameraSink {
         }
 
         Ok(())
+    }
+
+    /// Destroys the stream and joins its thread, if open.
+    fn close_stream(&mut self) {
+        let Some(thread_loop) = self.thread_loop.take() else {
+            self.shared_ptr = ptr::null_mut();
+            self.configured_width = 0;
+            self.configured_height = 0;
+            return;
+        };
+
+        let shared_ptr = self.shared_ptr;
+        self.shared_ptr = ptr::null_mut();
+        self.configured_width = 0;
+        self.configured_height = 0;
+
+        if shared_ptr.is_null() {
+            return;
+        }
+
+        // SAFETY: `shared_ptr` remains valid until after `pw_stream_destroy` and
+        // `pw_thread_loop_stop` complete below.
+        let api = unsafe { Arc::clone(&(*shared_ptr).api) };
+
+        {
+            let _lock = ThreadLoopLockGuard::lock(&api, thread_loop.as_ptr());
+            // SAFETY: `shared_ptr` is valid and loop lock is held.
+            let stream = unsafe { (*shared_ptr).stream.swap(ptr::null_mut(), Ordering::AcqRel) };
+            if !stream.is_null() {
+                // SAFETY: `stream` is valid and loop lock is held while disconnecting and destroying.
+                unsafe {
+                    (api.pw_stream_disconnect)(stream);
+                    (api.pw_stream_destroy)(stream);
+                }
+            }
+        }
+
+        // SAFETY: Thread loop lock has been released; `pw_thread_loop_stop` joins the thread
+        // so no PipeWire callbacks can reference `shared_ptr` afterwards.
+        unsafe {
+            (api.pw_thread_loop_stop)(thread_loop.as_ptr());
+            (api.pw_thread_loop_destroy)(thread_loop.as_ptr());
+            drop(Box::from_raw(shared_ptr));
+        }
+
+        info!(
+            device = PIPEWIRE_DEVICE_PATH,
+            "PipeWire virtual camera sink closed"
+        );
     }
 
     fn build_stream_properties(api: &PipeWireApi) -> Result<*mut PwProperties, VcamError> {
@@ -1617,16 +1795,15 @@ impl VirtualCameraSink for PipeWireCameraSink {
             api: Arc::clone(&api),
             stream: AtomicPtr::new(ptr::null_mut()),
             state: AtomicI32::new(PW_STREAM_STATE_UNCONNECTED),
-            width: AtomicU32::new(DEFAULT_WIDTH),
-            height: AtomicU32::new(DEFAULT_HEIGHT),
-            allocated_width: AtomicU32::new(0),
-            allocated_height: AtomicU32::new(0),
+            negotiated_width: AtomicU32::new(DEFAULT_WIDTH),
+            negotiated_height: AtomicU32::new(DEFAULT_HEIGHT),
             negotiated_format: AtomicU32::new(SPA_VIDEO_FORMAT_YUY2),
-            renegotiating: AtomicBool::new(false),
             latest_frame: Mutex::new(LatestFrame {
                 width: DEFAULT_WIDTH,
                 height: DEFAULT_HEIGHT,
                 data: initial_standby,
+                fitted: Vec::new(),
+                scaler: PlaneScaler::default(),
             }),
         }));
 
@@ -1660,7 +1837,8 @@ impl VirtualCameraSink for PipeWireCameraSink {
             (*shared_ptr).stream.store(stream, Ordering::Release);
         }
 
-        let mut param_ptrs = self.build_enum_format_ptrs(DEFAULT_WIDTH, DEFAULT_HEIGHT);
+        let default_size = (DEFAULT_WIDTH, DEFAULT_HEIGHT);
+        let (mut param_ptrs, param_count) = self.build_enum_format_ptrs(default_size, default_size);
 
         // SAFETY: `stream` is valid, thread loop is not yet running, and `param_ptrs` point to
         // 8-byte aligned `EnumFormat` SPA pods alive for the duration of `pw_stream_connect`.
@@ -1671,7 +1849,7 @@ impl VirtualCameraSink for PipeWireCameraSink {
                 PW_ID_ANY,
                 PW_STREAM_FLAG_DRIVER | PW_STREAM_FLAG_MAP_BUFFERS,
                 param_ptrs.as_mut_ptr(),
-                SUPPORTED_VIDEO_FORMATS.len() as u32,
+                param_count,
             )
         };
 
@@ -1724,7 +1902,7 @@ impl VirtualCameraSink for PipeWireCameraSink {
                         let _lock = ThreadLoopLockGuard::lock(&api, thread_loop.as_ptr());
                         Self::stream_error_details(&api, stream)
                     };
-                    let _ = self.close();
+                    self.close_stream();
                     return Err(VcamError::DeviceOpen {
                         path: dev_path,
                         details,
@@ -1762,7 +1940,7 @@ impl VirtualCameraSink for PipeWireCameraSink {
                 Ok(())
             }
             Err(details) => {
-                let _ = self.close();
+                self.close_stream();
                 Err(VcamError::DeviceOpen {
                     path: dev_path,
                     details,
@@ -1800,51 +1978,8 @@ impl VirtualCameraSink for PipeWireCameraSink {
     }
 
     fn close(&mut self) -> Result<(), VcamError> {
-        let Some(thread_loop) = self.thread_loop.take() else {
-            self.shared_ptr = ptr::null_mut();
-            self.configured_width = 0;
-            self.configured_height = 0;
-            return Ok(());
-        };
-
-        let shared_ptr = self.shared_ptr;
-        self.shared_ptr = ptr::null_mut();
-        self.configured_width = 0;
-        self.configured_height = 0;
-
-        if shared_ptr.is_null() {
-            return Ok(());
-        }
-
-        // SAFETY: `shared_ptr` remains valid until after `pw_stream_destroy` and
-        // `pw_thread_loop_stop` complete below.
-        let api = unsafe { Arc::clone(&(*shared_ptr).api) };
-
-        {
-            let _lock = ThreadLoopLockGuard::lock(&api, thread_loop.as_ptr());
-            // SAFETY: `shared_ptr` is valid and loop lock is held.
-            let stream = unsafe { (*shared_ptr).stream.swap(ptr::null_mut(), Ordering::AcqRel) };
-            if !stream.is_null() {
-                // SAFETY: `stream` is valid and loop lock is held while disconnecting and destroying.
-                unsafe {
-                    (api.pw_stream_disconnect)(stream);
-                    (api.pw_stream_destroy)(stream);
-                }
-            }
-        }
-
-        // SAFETY: Thread loop lock has been released; `pw_thread_loop_stop` joins the thread
-        // so no PipeWire callbacks can reference `shared_ptr` afterwards.
-        unsafe {
-            (api.pw_thread_loop_stop)(thread_loop.as_ptr());
-            (api.pw_thread_loop_destroy)(thread_loop.as_ptr());
-            drop(Box::from_raw(shared_ptr));
-        }
-
-        info!(
-            device = PIPEWIRE_DEVICE_PATH,
-            "PipeWire virtual camera sink closed"
-        );
+        self.reopen = None;
+        self.close_stream();
         Ok(())
     }
 
@@ -2200,136 +2335,131 @@ mod tests {
     }
 
     #[test]
-    fn test_renegotiation_and_variadic_pw_properties_abi() {
+    fn test_variadic_pw_properties_abi() {
         assert_eq!(size_of::<PwPropertiesNewFn>(), size_of::<*const c_void>());
         let _vararg_null_caller: unsafe fn(PwPropertiesNewFn) -> *mut PwProperties =
             |f| unsafe { f(ptr::null()) };
+    }
 
-        let frame_720 = LatestFrame {
-            width: 1280,
-            height: 720,
-            data: vec![0u8; 1280 * 720 * 3 / 2],
-        };
-        let yuy2_720_bytes = 1280 * 720 * 2;
-        let yuy2_1080_bytes = 1920 * 1080 * 2;
-
-        // During renegotiation (e.g., 1080p -> 720p downscale), an old 1080p buffer still has
-        // maxsize >= req_size, so `should_copy_pw_frame` must reject copying until `add_buffer`
-        // clears `renegotiating`.
-        assert_eq!(
-            should_copy_pw_frame(
-                &frame_720,
-                PwStreamFrameSpec {
-                    format: SPA_VIDEO_FORMAT_YUY2,
-                    width: 1280,
-                    height: 720,
-                    renegotiating: true,
-                },
-                yuy2_1080_bytes,
-            ),
-            None
-        );
-
-        // Once renegotiation completes and dimensions match, copying is allowed.
-        assert_eq!(
-            should_copy_pw_frame(
-                &frame_720,
-                PwStreamFrameSpec {
-                    format: SPA_VIDEO_FORMAT_YUY2,
-                    width: 1280,
-                    height: 720,
-                    renegotiating: false,
-                },
-                yuy2_720_bytes,
-            ),
-            Some((1280 * 2, yuy2_720_bytes))
-        );
-
-        // Dimension mismatch or undersized buffer must still be rejected.
-        assert_eq!(
-            should_copy_pw_frame(
-                &frame_720,
-                PwStreamFrameSpec {
-                    format: SPA_VIDEO_FORMAT_YUY2,
-                    width: 1920,
-                    height: 1080,
-                    renegotiating: false,
-                },
-                yuy2_1080_bytes,
-            ),
-            None
-        );
-        assert_eq!(
-            should_copy_pw_frame(
-                &frame_720,
-                PwStreamFrameSpec {
-                    format: SPA_VIDEO_FORMAT_YUY2,
-                    width: 1280,
-                    height: 720,
-                    renegotiating: false,
-                },
-                yuy2_720_bytes - 1,
-            ),
-            None
-        );
-
-        // Verify `pw_buffer_has_capacity` inspects `SpaBuffer`/`SpaData` plane 0 bounds.
-        let mut backing = vec![0u8; 64];
-        let mut chunk = SpaChunk {
-            offset: 0,
-            size: 0,
-            stride: 0,
-            flags: 0,
-        };
-        let mut data_plane = SpaData {
-            type_: SPA_DATA_MEM_PTR,
-            flags: 0,
-            fd: -1,
-            mapoffset: 0,
-            maxsize: 64,
-            data: backing.as_mut_ptr().cast::<c_void>(),
-            chunk: &raw mut chunk,
-        };
-        let mut spa_buf = SpaBuffer {
-            n_metas: 0,
-            n_datas: 1,
-            metas: ptr::null_mut(),
-            datas: &raw mut data_plane,
-        };
-        let mut pw_buf = PwBuffer {
-            buffer: &raw mut spa_buf,
-            user_data: ptr::null_mut(),
-            size: 0,
-            requested: 0,
-            time: 0,
-        };
-        // SAFETY: `pw_buf`, `spa_buf`, `data_plane`, and `chunk` are stack-allocated and live here.
-        unsafe {
-            assert!(pw_buffer_has_capacity(&raw mut pw_buf, 64));
-            assert!(!pw_buffer_has_capacity(&raw mut pw_buf, 65));
-        }
-
-        // Verify `parse_video_format_and_size_from_pod` extracts both format ID and rectangle size,
-        // and `should_clear_renegotiating_on_param_changed` handles A -> B -> A bounce safely.
-        let pod = build_video_enum_format_pod_for_format(SPA_VIDEO_FORMAT_I420, 1920, 1080, 60);
+    #[test]
+    fn test_parse_video_format_and_size_plain_and_wrapped_in_choice() {
+        let pod = build_video_enum_format_pod_for_format(SPA_VIDEO_FORMAT_I420, 1280, 720, 60);
         assert_eq!(
             parse_video_format_and_size_from_pod(&pod.to_bytes()),
-            (Some(SPA_VIDEO_FORMAT_I420), Some((1920, 1080)))
+            (Some(SPA_VIDEO_FORMAT_I420), Some((1280, 720)))
         );
-        assert!(should_clear_renegotiating_on_param_changed(
-            Some((1920, 1080)),
-            (1920, 1080),
-            (1920, 1080),
+
+        let mut wrapped = SpaPodBuilder::with_capacity_words(24);
+        let obj = wrapped.start_object(SPA_TYPE_OBJECT_FORMAT, SPA_PARAM_FORMAT);
+        for (key, type_, values) in [
+            (
+                SPA_FORMAT_VIDEO_FORMAT,
+                SPA_TYPE_ID,
+                &[SPA_VIDEO_FORMAT_RGBA][..],
+            ),
+            (SPA_FORMAT_VIDEO_SIZE, SPA_TYPE_RECTANGLE, &[1080, 1920][..]),
+        ] {
+            let value_size = 4 * values.len() as u32;
+            for word in [
+                key,
+                0,
+                16 + value_size,
+                SPA_TYPE_CHOICE,
+                0,
+                0,
+                value_size,
+                type_,
+            ] {
+                wrapped.push_u32(word);
+            }
+            for &value in values {
+                wrapped.push_u32(value);
+            }
+            wrapped.pad_to_8();
+        }
+        wrapped.finish_object(obj);
+        assert_eq!(
+            parse_video_format_and_size_from_pod(&wrapped.to_bytes()),
+            (Some(SPA_VIDEO_FORMAT_RGBA), Some((1080, 1920)))
+        );
+    }
+
+    #[test]
+    fn test_offered_sizes_keep_the_size_in_use() {
+        let offered = |video, in_use| {
+            let (sizes, count) = offered_sizes(video, in_use);
+            sizes[..count].to_vec()
+        };
+        let (hd, uhd, portrait) = ((1920, 1080), (3840, 2160), (1080, 1920));
+        assert_eq!(offered(hd, hd), [hd]);
+        assert_eq!(offered(uhd, hd), [uhd, hd]);
+        assert_eq!(offered(portrait, hd), [portrait, hd]);
+        assert_eq!(offered(hd, uhd), [hd, uhd]);
+        assert_eq!(offered(portrait, uhd), [portrait, uhd, hd]);
+        assert_eq!(offered(uhd, (0, 0)), [uhd, hd]);
+    }
+
+    #[test]
+    fn test_fit_yuv420p_scales_and_adds_bars() {
+        // Halving the size averages pairs of pixels and leaves no bars.
+        let mut src = vec![128u8; 8 * 4 * 3 / 2];
+        for (i, luma) in src[..32].iter_mut().enumerate() {
+            *luma = if i % 2 == 0 { 100 } else { 200 };
+        }
+        let (mut scaler, mut out) = (PlaneScaler::default(), Vec::new());
+        assert!(fit_yuv420p(&mut scaler, &src, (8, 4), &mut out, (4, 2)));
+        assert_eq!(out, [[150u8; 8].as_slice(), &[128; 4]].concat());
+
+        // Other scales keep a flat area flat and a ramp rising.
+        let ramp: Vec<u8> = (0..64 * 36).map(|i| (i % 64 * 4) as u8).collect();
+        let src = [ramp, vec![77; 64 * 36 / 2]].concat();
+        assert!(fit_yuv420p(&mut scaler, &src, (64, 36), &mut out, (96, 54)));
+        for row in out[..96 * 54].as_chunks::<96>().0 {
+            assert!(row.is_sorted() && row[0] == 0 && row[95] == 252);
+        }
+        assert!(out[96 * 54..].iter().all(|&chroma| chroma == 77));
+
+        // A portrait frame stands in the middle of a landscape one, between black bars.
+        let src = [vec![200u8; 90 * 160], vec![60; 90 * 160 / 2]].concat();
+        assert!(fit_yuv420p(
+            &mut scaler,
+            &src,
+            (90, 160),
+            &mut out,
+            (160, 90)
         ));
-        assert!(!should_clear_renegotiating_on_param_changed(
-            Some((1280, 720)),
-            (1280, 720),
-            (1920, 1080),
+        assert_eq!(out.len(), 160 * 90 * 3 / 2);
+        for row in out[..160 * 90].as_chunks::<160>().0 {
+            assert!(row[..54].iter().chain(&row[104..]).all(|&luma| luma == 16));
+            assert!(row[54..104].iter().all(|&luma| luma == 200));
+        }
+        for row in out[160 * 90..].as_chunks::<80>().0 {
+            assert!(
+                row[..27]
+                    .iter()
+                    .chain(&row[52..])
+                    .all(|&chroma| chroma == 128)
+            );
+            assert!(row[27..52].iter().all(|&chroma| chroma == 60));
+        }
+
+        // Extreme shapes stay inside the frame; bad input is refused.
+        let src = vec![90u8; 4000 * 2 * 3 / 2];
+        assert!(fit_yuv420p(&mut scaler, &src, (4000, 2), &mut out, (2, 2)));
+        assert!(!fit_yuv420p(
+            &mut scaler,
+            &src,
+            (4000, 4),
+            &mut out,
+            (64, 64)
         ));
-        assert!(!should_clear_renegotiating_on_param_changed(
-            None,
-            (1920, 1080),
-            (1920, 1080),
+        assert!(!fit_yuv420p(
+            &mut scaler,
+            &src,
+            (4000, 2),
+            &mut out,
+            (63, 64)
         ));
+        assert!(!fit_yuv420p(&mut scaler, &[], (0, 0), &mut out, (64, 64)));
     }
 }
