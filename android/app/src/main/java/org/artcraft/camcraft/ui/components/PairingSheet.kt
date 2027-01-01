@@ -54,7 +54,7 @@ internal fun PairingRequestDialog(
 
 /**
  * Deny is at the bottom, where Start and Stop are on the main screen. A tap meant for them never
- * approves a PC.
+ * approves a PC. Only the text scrolls, so the buttons stay in place on short screens.
  */
 @Composable
 internal fun PairingRequestSheet(
@@ -77,40 +77,45 @@ internal fun PairingRequestSheet(
             modifier = Modifier.widthIn(max = 480.dp),
         ) {
             Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
+                modifier = Modifier.padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = "Allow this PC to use your camera?",
-                    style = MaterialTheme.typography.titleLarge,
-                )
-                Text(
-                    text = "$clientName, $address",
-                    color = ArtCraftColors.TextSecondary,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Surface(
-                    color = ArtCraftColors.Panel,
-                    contentColor = ArtCraftColors.Text,
-                    shape = RoundedCornerShape(12.dp),
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Text(
-                        text = code,
-                        style = MaterialTheme.typography.displaySmall,
-                        letterSpacing = 6.sp,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 16.dp),
+                        text = "Allow this PC to use your camera?",
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    Text(
+                        text = "$clientName, $address",
+                        color = ArtCraftColors.TextSecondary,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Surface(
+                        color = ArtCraftColors.Panel,
+                        contentColor = ArtCraftColors.Text,
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text(
+                            text = code,
+                            style = MaterialTheme.typography.displaySmall,
+                            letterSpacing = 6.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 16.dp),
+                        )
+                    }
+                    Text(
+                        text = "Allow only if CamCraft on the PC shows the same code.",
+                        color = ArtCraftColors.TextSecondary,
+                        style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-                Text(
-                    text = "Allow only if CamCraft on the PC shows the same code.",
-                    color = ArtCraftColors.TextSecondary,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
                 LargeButton("Allow", ButtonKind.Primary, onClick = { onAnswer(true) })
                 LargeButton("Deny", ButtonKind.Danger, onClick = { onAnswer(false) })
             }

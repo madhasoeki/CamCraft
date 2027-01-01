@@ -129,6 +129,7 @@ fun SettingsPreview() = CamCraftTheme {
 }
 
 @Preview(device = PHONE)
+@Preview(name = "Short landscape", device = "spec:width=640dp,height=320dp")
 @Composable
 fun PairingPreview() = CamCraftTheme {
     Box(modifier = Modifier.fillMaxSize().background(ArtCraftColors.Stage)) {
