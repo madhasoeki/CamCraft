@@ -14,6 +14,8 @@ pub mod pipewire;
 
 #[cfg(target_os = "linux")]
 pub use pipewire::PipeWireCameraSink;
+#[cfg(target_os = "linux")]
+use pipewire::{PlaneScaler, fit_yuv420p};
 
 #[cfg(target_os = "windows")]
 #[path = "vcam_win.rs"]
@@ -530,6 +532,12 @@ pub struct V4l2LoopbackSink {
     device: Option<v4l::Device>,
     current_width: u32,
     current_height: u32,
+    /// Size of the device. It differs from the video while an app keeps the camera open, because
+    /// the driver does not change the size under a reader.
+    device_size: (u32, u32),
+    /// The frame fitted to `device_size`, reused between frames.
+    fitted: Vec<u8>,
+    scaler: PlaneScaler,
 }
 
 #[cfg(target_os = "linux")]
@@ -542,6 +550,9 @@ impl V4l2LoopbackSink {
             device: None,
             current_width: 0,
             current_height: 0,
+            device_size: (0, 0),
+            fitted: Vec::new(),
+            scaler: PlaneScaler::default(),
         }
     }
 
@@ -553,6 +564,9 @@ impl V4l2LoopbackSink {
     }
 
     /// Sets the V4L2 output format (VIDIOC_S_FMT) to YUV420P (`YU12`).
+    ///
+    /// While an app reads the camera, the driver reports success but keeps the old size. Frames are
+    /// then fitted to that size.
     pub fn configure_format(&mut self, width: u32, height: u32) -> Result<(), VcamError> {
         // If device is already open and dimensions differ, close and re-open to reset
         // v4l2loopback internal stream buffers and avoid EBUSY (os error 16).
@@ -582,31 +596,46 @@ impl V4l2LoopbackSink {
         );
 
         let fmt = Format::new(width, height, FourCC::new(b"YU12"));
-        let res = Output::set_format(dev, &fmt);
-
-        if let Err(e) = res {
-            warn!(
-                path = %self.device_path.display(),
-                error = %e,
-                "VIDIOC_S_FMT negotiation failed; reopening device node to reset driver state"
-            );
-            self.device = None;
-            self.open()?;
-            let new_dev = self.device.as_ref().ok_or(VcamError::NotOpen)?;
-            Output::set_format(new_dev, &fmt).map_err(|e2| VcamError::FormatError {
+        let actual = match Output::set_format(dev, &fmt) {
+            Ok(actual) => actual,
+            Err(e) => {
+                warn!(
+                    path = %self.device_path.display(),
+                    error = %e,
+                    "VIDIOC_S_FMT negotiation failed; reopening device node to reset driver state"
+                );
+                self.device = None;
+                self.open()?;
+                let new_dev = self.device.as_ref().ok_or(VcamError::NotOpen)?;
+                Output::set_format(new_dev, &fmt).map_err(|e2| VcamError::FormatError {
+                    path: self.device_path.clone(),
+                    width,
+                    height,
+                    details: e2.to_string(),
+                })?
+            }
+        };
+        if actual.fourcc != fmt.fourcc {
+            return Err(VcamError::FormatError {
                 path: self.device_path.clone(),
                 width,
                 height,
-                details: e2.to_string(),
-            })?;
+                details: format!(
+                    "another app keeps the camera in the {} format; close it and connect again",
+                    actual.fourcc
+                ),
+            });
         }
 
         self.current_width = width;
         self.current_height = height;
+        self.device_size = (actual.width, actual.height);
         info!(
             path = %self.device_path.display(),
             width,
             height,
+            device_width = actual.width,
+            device_height = actual.height,
             "V4L2 format successfully configured (YU12 / Planar YUV 4:2:0)"
         );
 
@@ -712,6 +741,25 @@ impl VirtualCameraSink for V4l2LoopbackSink {
         if width != self.current_width || height != self.current_height {
             self.configure_format(width, height)?;
         }
+
+        let data = if (width, height) == self.device_size {
+            data
+        } else if fit_yuv420p(
+            &mut self.scaler,
+            data,
+            (width, height),
+            &mut self.fitted,
+            self.device_size,
+        ) {
+            &self.fitted
+        } else {
+            return Err(VcamError::FormatError {
+                path: self.device_path.clone(),
+                width,
+                height,
+                details: format!("cannot fit the frame to {:?}", self.device_size),
+            });
+        };
 
         let dev = self.device.as_ref().ok_or(VcamError::NotOpen)?;
         let fd = dev.handle().fd();
