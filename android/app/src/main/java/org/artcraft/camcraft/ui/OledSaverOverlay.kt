@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -37,11 +38,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -50,8 +47,6 @@ import kotlinx.coroutines.delay
 import org.artcraft.camcraft.network.StreamConnectionStatus
 import org.artcraft.camcraft.network.StreamServiceState
 import org.artcraft.camcraft.ui.theme.ArtCraftColors
-import org.artcraft.camcraft.ui.theme.CamCraftTheme
-import org.artcraft.camcraft.ui.theme.TabularMonoStyle
 
 /**
  * Pure JVM helper encapsulating anti-burn-in waypoint motion, brightness target,
@@ -208,9 +203,9 @@ fun OledSaverOverlay(
     val statusLine = OledSaverMotion.formatStatusLine(state)
     val detailLine = OledSaverMotion.formatDetailLine(state, batterySummary)
     val dotColor = when (state.status) {
-        StreamConnectionStatus.CONNECTED -> ArtCraftColors.StatusEmerald.copy(alpha = 0.35f)
-        StreamConnectionStatus.LISTENING -> ArtCraftColors.StatusAmber.copy(alpha = 0.35f)
-        StreamConnectionStatus.ERROR -> ArtCraftColors.StatusRose.copy(alpha = 0.35f)
+        StreamConnectionStatus.CONNECTED -> ArtCraftColors.Live.copy(alpha = 0.35f)
+        StreamConnectionStatus.LISTENING -> ArtCraftColors.Warning.copy(alpha = 0.35f)
+        StreamConnectionStatus.ERROR -> ArtCraftColors.Danger.copy(alpha = 0.35f)
         StreamConnectionStatus.STOPPED -> Color.White.copy(alpha = 0.25f)
     }
 
@@ -252,39 +247,15 @@ fun OledSaverOverlay(
                     Text(
                         text = statusLine,
                         color = Color.White.copy(alpha = 0.28f),
-                        fontWeight = FontWeight.Light,
-                        fontSize = 13.sp,
-                        style = TabularMonoStyle,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
                 Text(
                     text = detailLine,
                     color = Color.White.copy(alpha = 0.16f),
-                    fontWeight = FontWeight.Light,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.SansSerif,
+                    style = MaterialTheme.typography.labelSmall,
                 )
             }
         }
-    }
-}
-
-@Preview(showBackground = true)
-@Composable
-fun OledSaverOverlayPreview() {
-    CamCraftTheme {
-        OledSaverOverlay(
-            state = StreamServiceState(
-                status = StreamConnectionStatus.CONNECTED,
-                currentFps = 60.0f,
-                localIpAddress = "192.168.1.42",
-            ),
-            onExit = {},
-            telemetry = DeviceTelemetry(
-                batteryPct = 84,
-                temperatureC = 34.0f,
-                isCharging = true,
-            ),
-        )
     }
 }

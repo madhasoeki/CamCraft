@@ -1,38 +1,66 @@
 package org.artcraft.camcraft.ui.components
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Surface
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import java.util.Locale
 import org.artcraft.camcraft.ui.formatReadyToInstallDetail
 import org.artcraft.camcraft.ui.theme.ArtCraftColors
 import org.artcraft.camcraft.update.UpdateUiState
 
+private data class UpdateMessage(val title: String, val detail: String, val action: String?)
+
+private fun updateMessage(state: UpdateUiState): UpdateMessage? = when (state) {
+    UpdateUiState.Idle, UpdateUiState.Checking, UpdateUiState.UpToDate -> null
+    is UpdateUiState.Available -> UpdateMessage(
+        title = "CamCraft ${state.release.version} is available",
+        detail = state.release.releaseNotes
+            .lineSequence()
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() && !it.startsWith('#') }
+            ?: "You have an older version.",
+        action = "Update",
+    )
+    is UpdateUiState.Downloading -> UpdateMessage(
+        title = "Downloading CamCraft ${state.version}",
+        detail = String.format(
+            Locale.US,
+            "%.1f of %.1f MB",
+            state.downloadedBytes / (1024f * 1024f),
+            state.totalBytes / (1024f * 1024f),
+        ),
+        action = null,
+    )
+    is UpdateUiState.ReadyToInstall -> UpdateMessage(
+        title = "CamCraft ${state.release.version} is ready",
+        detail = formatReadyToInstallDetail(state.release),
+        action = "Install",
+    )
+    is UpdateUiState.NeedsInstallPermission -> UpdateMessage(
+        title = "Allow CamCraft to install apps",
+        detail = "Android asks for this once.",
+        action = "Allow",
+    )
+    is UpdateUiState.Error -> UpdateMessage(
+        title = "The update failed",
+        detail = state.message,
+        action = if (state.retryRelease != null) "Retry" else null,
+    )
+}
+
+/** Strip below the header that says what to do about an update. */
 @Composable
 internal fun UpdateBanner(
     updateState: UpdateUiState,
@@ -40,139 +68,51 @@ internal fun UpdateBanner(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val visible = updateState is UpdateUiState.Available ||
-        updateState is UpdateUiState.Downloading ||
-        updateState is UpdateUiState.ReadyToInstall ||
-        updateState is UpdateUiState.NeedsInstallPermission ||
-        updateState is UpdateUiState.Error
-    if (!visible) return
+    val message = updateMessage(updateState) ?: return
+    val failed = updateState is UpdateUiState.Error
 
-    val accent = when (updateState) {
-        is UpdateUiState.ReadyToInstall -> ArtCraftColors.StatusEmerald
-        is UpdateUiState.NeedsInstallPermission -> ArtCraftColors.StatusAmber
-        is UpdateUiState.Error -> ArtCraftColors.StatusRose
-        else -> ArtCraftColors.AccentBlue
-    }
-
-    Surface(
-        color = ArtCraftColors.SurfaceCard,
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
-        modifier = modifier.fillMaxWidth(),
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(if (failed) ArtCraftColors.DangerSurface else ArtCraftColors.Sheet),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        Row(
+            modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = CamCraftIcons.Download,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier.size(16.dp),
+            Column(modifier = Modifier.weight(1f).padding(vertical = 4.dp)) {
+                Text(
+                    text = message.title,
+                    color = ArtCraftColors.Text,
+                    style = MaterialTheme.typography.titleSmall,
                 )
-
-                Column(modifier = Modifier.weight(1f)) {
-                    val title = when (updateState) {
-                        is UpdateUiState.Available -> "Update v${updateState.release.version} available"
-                        is UpdateUiState.Downloading -> "Downloading v${updateState.version}..."
-                        is UpdateUiState.ReadyToInstall -> "v${updateState.release.version} ready to install"
-                        is UpdateUiState.NeedsInstallPermission -> "Allow unknown app installs"
-                        is UpdateUiState.Error -> "Update failed"
-                    }
-                    val detail = when (updateState) {
-                        is UpdateUiState.Available -> updateState.release.releaseNotes
-                            .lineSequence()
-                            .map { it.trim() }
-                            .firstOrNull { it.isNotEmpty() && !it.startsWith('#') }
-                            ?: "Tap Update to install directly without leaving CamCraft."
-                        is UpdateUiState.Downloading -> {
-                            val dlMb = updateState.downloadedBytes / (1024f * 1024f)
-                            val totMb = updateState.totalBytes / (1024f * 1024f)
-                            String.format(Locale.US, "%.1f / %.1f MB", dlMb, totMb)
-                        }
-                        is UpdateUiState.ReadyToInstall -> formatReadyToInstallDetail(updateState.release)
-                        is UpdateUiState.NeedsInstallPermission -> "Grant permission in Settings to install APK."
-                        is UpdateUiState.Error -> updateState.message
-                    }
-                    Text(
-                        text = title,
-                        color = ArtCraftColors.TextPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = detail,
-                        color = ArtCraftColors.TextSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                val actionLabel = when (updateState) {
-                    is UpdateUiState.Available -> "Update"
-                    is UpdateUiState.ReadyToInstall -> "Install"
-                    is UpdateUiState.NeedsInstallPermission -> "Allow"
-                    is UpdateUiState.Error -> if (updateState.retryRelease != null) "Retry" else null
-                    else -> null
-                }
-                if (actionLabel != null) {
-                    Button(
-                        onClick = onUpdateAction,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = accent,
-                            contentColor = ArtCraftColors.TextPrimary,
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.heightIn(min = 32.dp),
-                    ) {
-                        Text(
-                            text = actionLabel,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-
-                if (updateState !is UpdateUiState.Downloading) {
-                    Text(
-                        text = "×",
-                        color = ArtCraftColors.TextMuted,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(
-                                role = Role.Button,
-                                onClickLabel = "Dismiss update banner",
-                                onClick = onDismiss,
-                            )
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
-                }
-            }
-
-            if (updateState is UpdateUiState.Downloading) {
-                LinearProgressIndicator(
-                    progress = { updateState.progress.coerceIn(0f, 1f) },
-                    color = ArtCraftColors.AccentBlue,
-                    trackColor = ArtCraftColors.BgStage,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(999.dp)),
+                Text(
+                    text = message.detail,
+                    color = ArtCraftColors.TextSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (message.action != null) {
+                SmallButton(text = message.action, onClick = onUpdateAction)
+            }
+            if (updateState !is UpdateUiState.Downloading) {
+                PlainIconButton(CamCraftIcons.Close, "Close", onClick = onDismiss)
+            }
+        }
+        if (updateState is UpdateUiState.Downloading) {
+            LinearProgressIndicator(
+                progress = { updateState.progress.coerceIn(0f, 1f) },
+                color = ArtCraftColors.Accent,
+                trackColor = ArtCraftColors.Control,
+                gapSize = 0.dp,
+                drawStopIndicator = {},
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp),
+            )
         }
     }
 }

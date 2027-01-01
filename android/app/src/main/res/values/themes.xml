@@ -1,6 +1,6 @@
 <resources>
     <style name="Theme.CamCraft" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#0D0F14</item>
-        <item name="android:colorBackground">#0D0F14</item>
+        <item name="android:windowBackground">#1B1B1D</item>
+        <item name="android:colorBackground">#1B1B1D</item>
     </style>
 </resources>
