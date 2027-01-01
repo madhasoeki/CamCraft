@@ -143,7 +143,7 @@ OBS and some other apps keep the video size they started with. If you rotate the
 
 To get real 4K, choose **4K** in CamCraft before you open the other app. If it is already open:
 - **PipeWire:** select the new size in that app's camera settings.
-- **V4L2:** close every app that uses the camera, switch CamCraft to another resolution and back to **4K**, then open the app again.
+- **V4L2:** close every app that uses the camera, wait about 3 seconds while CamCraft keeps streaming, then open the app again.
 
 **Keyboard shortcuts (GUI):** `[M]` Mute Mic · `[P]` Pause/Resume Preview (lowest CPU latency) · `[H]` Horizontal Mirror · `[R]` Rotate +90° CW.
 
