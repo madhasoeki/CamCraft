@@ -101,7 +101,7 @@ Menutup GitHub Issue **`#28` (`[Feature]: Stereo audio`)** dan melengkapi **PLAN
   - Menambahkan `DecoderOptions::prefer_hardware_decode` (default `true`, dapat dimatikan via `CAMCRAFT_DISABLE_HWDEC=1`/`true`), inisialisasi `AV_HWDEVICE_TYPE_VAAPI` (`av_hwdevice_ctx_create`), transfer surface GPU (`av_hwframe_transfer_data`), dan fallback otomatis ke decoder software tanpa memutus stream bila VA-API tidak tersedia.
   - Menambahkan komentar dokumentasi pada `packaging/linux/build-minimal-ffmpeg.sh` terkait trade-off `--disable-autodetect` pada build minimal FFmpeg yang portabel.
 - [ ] **Benchmark Fisik di Mesin Fedora Target:**
-  - Mengukur pemakaian CPU (`< 8%`), RAM (`RSS < 80 MB`), serta latensi end-to-end (USB `<= 35 ms`, Wi-Fi `<= 60 ms`) pada host Fedora dengan GPU nyata.
+  - Mengukur pemakaian CPU (`< 8%`), RAM (`RSS < 80 MB`), serta latensi tambahan di luar kamera (USB `<= 35 ms`, Wi-Fi `<= 60 ms`) pada host Fedora dengan GPU nyata.
 
 ### 4.2 Migrasi Deprecation CameraX 1.7.0
 - [x] **Eliminasi Warning Deprecation `CameraStreamManager.kt` & `CamCraftStreamServiceTest.kt`:**

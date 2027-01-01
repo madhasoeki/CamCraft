@@ -7,7 +7,7 @@ Dokumen ini adalah sumber instruksi utama bagi agen AI (**Hydrogen / Antigravity
 ## 1. Identitas & Konteks Proyek
 
 - **Nama Proyek:** CamCraft (bagian dari ekosistem **ArtCraft**).
-- **Tujuan Utama:** Aplikasi open-source pengubah smartphone menjadi webcam dan mikrofon PC beresolusi tinggi (1080p–4K @ 60fps) secara lokal dengan latensi sangat rendah (< 35 ms melalui USB, < 60 ms melalui Wi-Fi).
+- **Tujuan Utama:** Aplikasi open-source pengubah smartphone menjadi webcam dan mikrofon PC beresolusi tinggi (1080p–4K @ 60fps) secara lokal dengan latensi sangat rendah (latensi tambahan di luar kamera: <= 35 ms melalui USB, <= 60 ms melalui Wi-Fi).
 - **Target Platform Saat Ini:**
   - **Host / Receiver:** Fedora Linux (Wayland/X11, `v4l2loopback` untuk kamera virtual, PipeWire/PulseAudio untuk mikrofon virtual) — ditulis dengan **Native Rust (2024 Edition)**.
   - **Client / Sender:** Android (minSdk 29 / Android 10+, targetSdk 35+) — ditulis dengan **Native Kotlin**, **Jetpack Compose**, **CameraX**, dan **`MediaCodec`**.
